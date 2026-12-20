@@ -1,0 +1,195 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('path')
+const Module = require('module')
+
+// ---- 内存 wx-server-sdk：支持 where 指令(in/neq)、doc、add、count ----
+function createRoomMock() {
+  const stores = { rooms: new Map(), games: new Map() }
+  let openid = ''
+
+  const cmd = {
+    in: vals => ({ __op: 'in', vals }),
+    neq: v => ({ __op: 'neq', v }),
+    eq: v => ({ __op: 'eq', v })
+  }
+  const matchValue = (actual, cond) => {
+    if (cond && typeof cond === 'object' && cond.__op) {
+      if (cond.__op === 'in') return cond.vals.includes(actual)
+      if (cond.__op === 'neq') return actual !== cond.v
+      if (cond.__op === 'eq') return actual === cond.v
+      return false
+    }
+    return actual === cond
+  }
+
+  let transactions = Promise.resolve()
+  const collection = name => ({
+    where(query) {
+      const rows = () => [...stores[name].values()].filter(d =>
+        Object.keys(query || {}).every(k => matchValue(d[k], query[k])))
+      return {
+        limit() { return this },
+        orderBy() { return this },
+        count: async () => ({ total: rows().length }),
+        get: async () => ({ data: rows() })
+      }
+    },
+    doc(id) {
+      return {
+        get: async () => ({ data: stores[name].get(id) || null }),
+        update: async ({ data }) => {
+          const cur = stores[name].get(id)
+          if (cur) stores[name].set(id, Object.assign({}, cur, data))
+        },
+        remove: async () => stores[name].delete(id)
+      }
+    },
+    add: async ({ data }) => {
+      const _id = data._id || ('id_' + Math.random().toString(36).slice(2))
+      stores[name].set(_id, Object.assign({ _id }, data))
+      return { _id }
+    }
+  })
+
+  const sdk = {
+    init() {},
+    DYNAMIC_CURRENT_ENV: 'test',
+    database: () => ({
+      runTransaction: fn => {
+        const result = transactions.then(() => fn({ collection }))
+        transactions = result.catch(() => {})
+        return result
+      },
+      command: cmd,
+      collection,
+      createCollection: async () => ({})
+    }),
+    getWXContext: () => ({ OPENID: openid })
+  }
+
+  const origLoad = Module._load
+  Module._load = function (request, parent, isMain) {
+    if (request === 'wx-server-sdk') return sdk
+    return origLoad.call(this, request, parent, isMain)
+  }
+  const roomPath = path.join(__dirname, '..', 'cloudfunctions', 'room', 'index.js')
+  delete require.cache[require.resolve(roomPath)]
+  const room = require(roomPath)
+
+  return {
+    stores,
+    async callAs(id, event) { openid = id; return room.main(event) },
+    restore() { Module._load = origLoad }
+  }
+}
+
+async function startedRoom(mock, mode = 4) {
+  const created = await mock.callAs('u0', {
+    action: 'create', mode, settings: {}, profile: { nickname: '房主' }
+  })
+  assert.equal(created.code, 0, created.msg)
+  const roomId = created.data.roomId
+  for (let i = 1; i < mode; i++) {
+    const j = await mock.callAs('u' + i, { action: 'join', roomId, profile: { nickname: 'p' + i } })
+    assert.equal(j.code, 0, j.msg)
+    const r = await mock.callAs('u' + i, { action: 'ready', roomId, ready: true })
+    assert.equal(r.code, 0, r.msg)
+  }
+  const s = await mock.callAs('u0', { action: 'start', roomId })
+  assert.equal(s.code, 0, s.msg)
+  return roomId
+}
+
+test('对局进行中不能直接 leave，必须走解散投票', async () => {
+  const mock = createRoomMock()
+  const roomId = await startedRoom(mock)
+  const r = await mock.callAs('u1', { action: 'leave', roomId })
+  assert.equal(r.code, 1)
+  assert.match(r.msg, /解散投票/)
+  mock.restore()
+})
+
+test('解散投票：任一玩家反对即否决，房间继续', async () => {
+  const mock = createRoomMock()
+  const roomId = await startedRoom(mock)
+
+  const p = await mock.callAs('u0', { action: 'proposeDissolve', roomId })
+  assert.equal(p.code, 0, p.msg)
+  assert.equal(p.data.dissolveVote.status, 'open')
+  assert.equal(p.data.dissolveVote.yes, 1)
+  assert.equal(p.data.dissolveVote.pending, 3)
+
+  await mock.callAs('u1', { action: 'voteDissolve', roomId, agree: true })
+  await mock.callAs('u2', { action: 'voteDissolve', roomId, agree: true })
+  const no = await mock.callAs('u3', { action: 'voteDissolve', roomId, agree: false })
+  assert.equal(no.code, 0)
+  assert.equal(no.data.dissolveVote.status, 'rejected')
+  assert.equal(no.data.status, 'playing')
+  mock.restore()
+})
+
+test('解散投票：全员同意后房间结束，牌局被置为中止', async () => {
+  const mock = createRoomMock()
+  const roomId = await startedRoom(mock)
+  // 预置一份进行中的牌局文档
+  mock.stores.games.set('g_' + roomId, { _id: 'g_' + roomId, roomId, status: 'playing', phase: 'play' })
+
+  await mock.callAs('u0', { action: 'proposeDissolve', roomId })
+  for (let i = 1; i < 4; i++) {
+    const r = await mock.callAs('u' + i, { action: 'voteDissolve', roomId, agree: true })
+    assert.equal(r.code, 0, r.msg)
+    if (i < 3) assert.equal(r.data.status, 'playing')
+  }
+  const room = mock.stores.rooms.get(roomId)
+  assert.equal(room.status, 'ended')
+  assert.equal(room.endedReason, 'dissolved')
+  assert.equal(room.dissolveVote.status, 'approved')
+
+  const game = mock.stores.games.get('g_' + roomId)
+  assert.equal(game.status, 'end')
+  assert.equal(game.aborted, true)
+  assert.equal(game.result.type, 'aborted')
+  mock.restore()
+})
+
+test('机器人座位自动同意：仅剩真人与机器人时发起即通过', async () => {
+  const mock = createRoomMock()
+  const roomId = await startedRoom(mock, 2)
+  // 把 u1 替换为机器人
+  const room = mock.stores.rooms.get(roomId)
+  room.players[1] = { openid: 'bot:1', seat: 1, nickname: 'AI', isBot: true, ready: true }
+  mock.stores.rooms.set(roomId, room)
+  mock.stores.games.set('g_' + roomId, { _id: 'g_' + roomId, roomId, status: 'playing' })
+
+  const r = await mock.callAs('u0', { action: 'proposeDissolve', roomId })
+  assert.equal(r.code, 0, r.msg)
+  assert.equal(r.data.status, 'ended')
+  assert.equal(r.data.dissolveVote.status, 'approved')
+  assert.equal(r.data.dissolveVote.yes, 2)
+  mock.restore()
+})
+
+test('非房间成员不能投票', async () => {
+  const mock = createRoomMock()
+  const roomId = await startedRoom(mock)
+  await mock.callAs('u0', { action: 'proposeDissolve', roomId })
+  const r = await mock.callAs('intruder', { action: 'voteDissolve', roomId, agree: true })
+  assert.equal(r.code, 1)
+  mock.restore()
+})
+
+test('同时加入房间时拒绝过期写入，重试后保留所有成员', async t => {
+  const mock = createRoomMock()
+  t.after(mock.restore)
+  const created = await mock.callAs('u0', { action: 'create', mode: 4 })
+  const roomId = created.data.roomId
+  const join = id => mock.callAs(id, { action: 'join', roomId })
+  const ids = ['u1', 'u2']
+  const results = await Promise.all(ids.map(join))
+  assert.deepEqual(results.map(r => r.code).sort(), [0, 1])
+  const loser = results.findIndex(r => r.code === 1)
+  assert.match(results[loser].msg, /刷新/)
+  assert.equal((await join(ids[loser])).code, 0)
+  assert.deepEqual(mock.stores.rooms.get(roomId).players.map(p => p.openid).sort(), ['u0', 'u1', 'u2'])
+})

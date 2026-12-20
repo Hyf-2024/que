@@ -1,0 +1,421 @@
+let cloud = null
+let db = null
+let _ = null
+let rooms = null
+let games = null
+let initError = null
+try {
+  cloud = require('wx-server-sdk')
+  cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
+  db = cloud.database()
+  _ = db.command
+  rooms = db.collection('rooms')
+  games = db.collection('games')
+} catch (err) {
+  initError = err
+}
+
+let collectionReady = false
+async function ensureCollection() {
+  if (collectionReady) return
+  try {
+    await db.createCollection('rooms')
+  } catch (err) {
+    // 集合已存在时忽略
+  }
+  collectionReady = true
+}
+
+const ROUNDS = ['east', 'south']
+const POINTS = [20000, 25000, 30000]
+const UMA = ['5-10', '10-20', '10-30']
+const TIMES = [3, 5, 10]
+const MIN_HAN = [0, 1, 2, 3, 4]
+// 双人十七步：番缚可调到满贯及以上（满贯按 5 番计，役满为 13）
+const MIN_HAN_2P = [0, 1, 2, 3, 4, 5, 6, 8, 11, 13]
+const BUILD_TIMES = [60, 180, 300]
+
+const DEFAULT_SETTINGS = {
+  rounds: 'east',
+  initialPoints: 25000,
+  returnPoints: 30000,
+  uma: '5-10',
+  fantaan: true,
+  redFives: true,
+  thinkTime: 5,
+  minHan: 0,
+  buildTime: 180
+}
+
+function defaultSettings(mode) {
+  return Object.assign({}, DEFAULT_SETTINGS, mode === 2 ? { minHan: 5 } : {})
+}
+
+const ok = data => ({ code: 0, data })
+const fail = msg => ({ code: 1, msg })
+
+function sanitizeSettings(input, mode) {
+  const s = defaultSettings(mode)
+  if (!input || typeof input !== 'object') return s
+  if (ROUNDS.indexOf(input.rounds) >= 0) s.rounds = input.rounds
+  if (POINTS.indexOf(Number(input.initialPoints)) >= 0) s.initialPoints = Number(input.initialPoints)
+  if (POINTS.indexOf(Number(input.returnPoints)) >= 0) s.returnPoints = Number(input.returnPoints)
+  if (UMA.indexOf(input.uma) >= 0) s.uma = input.uma
+  if (typeof input.fantaan === 'boolean') s.fantaan = input.fantaan
+  if (typeof input.redFives === 'boolean') s.redFives = input.redFives
+  if (TIMES.indexOf(Number(input.thinkTime)) >= 0) s.thinkTime = Number(input.thinkTime)
+  const hanList = mode === 2 ? MIN_HAN_2P : MIN_HAN
+  if (hanList.indexOf(Number(input.minHan)) >= 0) s.minHan = Number(input.minHan)
+  if (BUILD_TIMES.indexOf(Number(input.buildTime)) >= 0) s.buildTime = Number(input.buildTime)
+  return s
+}
+
+function sanitizeProfile(p) {
+  p = p || {}
+  const nickname = String(p.nickname || '').trim().slice(0, 20) || '雀士'
+  const avatar = String(p.avatar || '').slice(0, 500)
+  return { nickname, avatar }
+}
+
+async function genRoomNo() {
+  for (let i = 0; i < 20; i++) {
+    const no = String(Math.floor(100000 + Math.random() * 900000))
+    const res = await rooms
+      .where({ roomNo: no, status: _.in(['waiting', 'playing']) })
+      .count()
+    if (!res.total) return no
+  }
+  throw new Error('房间号生成失败，请重试')
+}
+
+async function findRoom(event) {
+  if (event.roomId) {
+    const res = await rooms.doc(event.roomId).get()
+    return res.data || null
+  }
+  if (event.roomNo) {
+    const res = await rooms
+      .where({ roomNo: String(event.roomNo), status: _.neq('ended') })
+      .limit(1)
+      .get()
+    return res.data[0] || null
+  }
+  return null
+}
+
+function publicRoom(room) {
+  return Object.assign({}, room, { roomId: room._id })
+}
+
+async function create(event, openid) {
+  const mode = [2, 3, 4].indexOf(Number(event.mode)) >= 0 ? Number(event.mode) : 4
+  const settings = sanitizeSettings(event.settings, mode)
+  const profile = sanitizeProfile(event.profile)
+  const roomNo = await genRoomNo()
+  const now = Date.now()
+
+  const data = {
+    roomNo,
+    mode,
+    status: 'waiting',
+    settings,
+    ownerOpenid: openid,
+    players: [Object.assign({ openid, seat: 0, ready: false, joinedAt: now }, profile)],
+    createdAt: now,
+    updatedAt: now
+  }
+  const res = await rooms.add({ data })
+  return ok({ roomId: res._id, roomNo })
+}
+
+// 所有基于旧快照生成的房间修改都要校验版本，避免同时加入或投票时覆盖。
+async function commitRoom(room, change) {
+  const version = room.version || 0
+  await db.runTransaction(async tx => {
+    const ref = tx.collection('rooms').doc(room._id)
+    const current = (await ref.get()).data
+    if (!current || (current.version || 0) !== version) throw new Error('房间已更新，请刷新后重试')
+    if (!change) return ref.remove()
+    return ref.update({ data: Object.assign({}, change.data, { version: version + 1 }) })
+  })
+}
+
+async function join(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在或已结束')
+  if (room.status !== 'waiting') return fail('对局已开始，无法加入')
+  if (room.players.some(p => p.openid === openid)) return ok({ roomId: room._id, roomNo: room.roomNo })
+
+  if (room.players.length >= room.mode) return fail('房间已满')
+
+  const used = room.players.map(p => p.seat)
+  let seat = 0
+  while (used.indexOf(seat) >= 0) seat++
+
+  const profile = sanitizeProfile(event.profile)
+  const players = room.players.concat([
+    Object.assign({ openid, seat, ready: false, joinedAt: Date.now() }, profile)
+  ])
+
+  await commitRoom(room, {
+    data: { players, updatedAt: Date.now() }
+  })
+  return ok({ roomId: room._id, roomNo: room.roomNo })
+}
+
+async function leave(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return ok({})
+  if (!room.players.some(p => p.openid === openid)) return ok({})
+
+  // 对局进行中不允许直接退出（会破坏牌局座位与结算），必须走解散投票
+  if (room.status === 'playing' && !(room.dissolveVote && room.dissolveVote.status === 'approved')) {
+    return fail('对局进行中不能直接退出，请发起解散投票')
+  }
+
+  let players = room.players
+    .filter(p => p.openid !== openid)
+    .map((p, i) => Object.assign({}, p, { seat: i }))
+
+  if (!players.length) {
+    await commitRoom(room, null)
+    return ok({})
+  }
+
+  const patch = { players, updatedAt: Date.now() }
+  if (room.ownerOpenid === openid) patch.ownerOpenid = players[0].openid
+
+  await commitRoom(room, { data: patch })
+  return ok({})
+}
+
+async function ready(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在')
+  if (room.status !== 'waiting') return fail('对局已开始')
+  if (!room.players.some(p => p.openid === openid)) return fail('你不在该房间中')
+
+  const ready = !!event.ready
+  const players = room.players.map(p =>
+    p.openid === openid ? Object.assign({}, p, { ready }) : p
+  )
+  await commitRoom(room, {
+    data: { players, updatedAt: Date.now() }
+  })
+  return ok({ ready })
+}
+
+async function updateSettings(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在')
+  if (room.ownerOpenid !== openid) return fail('只有房主可以修改每局设置')
+  if (room.status !== 'waiting') return fail('对局已开始，无法修改设置')
+
+  const settings = sanitizeSettings(event.settings, room.mode)
+  await commitRoom(room, {
+    data: { settings, updatedAt: Date.now() }
+  })
+  return ok({ settings })
+}
+
+async function start(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在')
+  if (room.ownerOpenid !== openid) return fail('只有房主可以开始对局')
+  if (room.status !== 'waiting') return fail('对局已开始')
+  if (room.players.length !== room.mode) return fail('人数未满，无法开始')
+
+  const notReady = room.players.filter(p => p.openid !== room.ownerOpenid && !p.ready)
+  if (notReady.length) return fail('还有玩家未准备')
+
+  await commitRoom(room, {
+    data: { status: 'playing', startedAt: Date.now(), updatedAt: Date.now() }
+  })
+  return ok({ status: 'playing' })
+}
+
+async function get(event) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在或已结束')
+  return ok(publicRoom(room))
+}
+
+// ---------- 对局解散投票 ----------
+// 规则：对局中任意玩家可发起；全体玩家一致同意后解散；任一玩家反对即否决。
+// 机器人/托管座位（isBot 或 openid 以 bot: 开头）自动同意。
+function isAutoVote(p) {
+  return !!(p && (p.isBot || p.autoVote || /^bot:/.test(String(p.openid || ''))))
+}
+
+function voteSummary(room) {
+  const vote = room.dissolveVote
+  if (!vote || vote.status !== 'open') return vote || null
+  const votes = Object.assign({}, vote.votes)
+  room.players.forEach(p => {
+    if (isAutoVote(p) && votes[p.openid] == null) votes[p.openid] = true
+  })
+  const total = room.players.length
+  const yes = room.players.filter(p => votes[p.openid] === true).length
+  const no = room.players.filter(p => votes[p.openid] === false).length
+  const pending = total - yes - no
+  return Object.assign({}, vote, { votes, total, yes, no, pending })
+}
+
+async function abortGame(roomId, reason) {
+  if (!games) return
+  try {
+    const res = await games.where({ roomId }).limit(1).get()
+    const g = res.data && res.data[0]
+    if (!g) return
+    // status=end 后 game 云函数会拒绝一切写操作；result.type=aborted 供客户端展示
+    await games.doc(g._id).update({
+      data: {
+        status: 'end',
+        phase: 'end',
+        aborted: true,
+        abortReason: reason || '玩家投票解散',
+        result: { type: 'aborted', reason: reason || '玩家投票解散' },
+        updatedAt: Date.now()
+      }
+    })
+  } catch (err) {
+    // 牌局可能尚未创建，不影响房间解散
+    console.warn('[room] abortGame skipped', err && err.message)
+  }
+}
+
+async function proposeDissolve(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在')
+  if (!room.players.some(p => p.openid === openid)) return fail('你不在该房间中')
+  if (room.status !== 'playing') return fail('当前没有进行中的对局')
+  if (room.dissolveVote && room.dissolveVote.status === 'open') {
+    return ok(publicRoom(room))
+  }
+
+  const now = Date.now()
+  const votes = {}
+  room.players.forEach(p => {
+    if (p.openid === openid || isAutoVote(p)) votes[p.openid] = true
+  })
+  let dissolveVote = {
+    status: 'open',
+    by: openid,
+    startedAt: now,
+    deadline: 0,
+    votes
+  }
+  const patched = Object.assign({}, room, { dissolveVote, updatedAt: now })
+  const summary = voteSummary(patched)
+
+  if (summary.pending === 0 && summary.no === 0) {
+    // 全员（含机器人）立即同意
+    summary.status = 'approved'
+    summary.finishedAt = now
+    await commitRoom(room, {
+      data: {
+        dissolveVote: summary,
+        status: 'ended',
+        endedReason: 'dissolved',
+        endedAt: now,
+        updatedAt: now
+      }
+    })
+    await abortGame(room._id, '全员同意解散')
+  } else {
+    await commitRoom(room, { data: { dissolveVote: summary, updatedAt: now } })
+  }
+  const fresh = await findRoom({ roomId: room._id })
+  return ok(publicRoom(fresh))
+}
+
+async function voteDissolve(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在')
+  if (!room.players.some(p => p.openid === openid)) return fail('你不在该房间中')
+  const vote = room.dissolveVote
+  if (!vote || vote.status !== 'open') return fail('当前没有进行中的解散投票')
+
+  const agree = event.agree !== false
+  const votes = Object.assign({}, vote.votes, { [openid]: agree })
+  const now = Date.now()
+  let summary = voteSummary(Object.assign({}, room, { dissolveVote: Object.assign({}, vote, { votes }) }))
+
+  if (!agree) {
+    summary.status = 'rejected'
+    summary.finishedAt = now
+    await commitRoom(room, { data: { dissolveVote: summary, updatedAt: now } })
+    return ok(publicRoom(await findRoom({ roomId: room._id })))
+  }
+
+  if (summary.pending === 0 && summary.no === 0) {
+    summary.status = 'approved'
+    summary.finishedAt = now
+    await commitRoom(room, {
+      data: {
+        dissolveVote: summary,
+        status: 'ended',
+        endedReason: 'dissolved',
+        endedAt: now,
+        updatedAt: now
+      }
+    })
+    await abortGame(room._id, '全员同意解散')
+  } else {
+    await commitRoom(room, { data: { dissolveVote: summary, updatedAt: now } })
+  }
+  return ok(publicRoom(await findRoom({ roomId: room._id })))
+}
+
+async function cancelDissolve(event, openid) {
+  const room = await findRoom(event)
+  if (!room) return fail('房间不存在')
+  if (room.ownerOpenid !== openid) return fail('只有房主可以取消投票')
+  if (!room.dissolveVote || room.dissolveVote.status !== 'open') return ok(publicRoom(room))
+  const dissolveVote = Object.assign({}, room.dissolveVote, { status: 'canceled', finishedAt: Date.now() })
+  await commitRoom(room, { data: { dissolveVote, updatedAt: Date.now() } })
+  return ok(publicRoom(await findRoom({ roomId: room._id })))
+}
+
+exports.main = async event => {
+  let action = ''
+  try {
+    if (initError) {
+      throw new Error('云函数初始化失败：' + String(initError.stack || initError.message || initError))
+    }
+    const { OPENID } = cloud.getWXContext()
+    action = event.action
+    await ensureCollection()
+    switch (action) {
+      case 'whoami':
+        return ok({ openid: OPENID })
+      case 'create':
+        return await create(event, OPENID)
+      case 'join':
+        return await join(event, OPENID)
+      case 'leave':
+        return await leave(event, OPENID)
+      case 'ready':
+        return await ready(event, OPENID)
+      case 'updateSettings':
+        return await updateSettings(event, OPENID)
+      case 'start':
+        return await start(event, OPENID)
+      case 'proposeDissolve':
+        return await proposeDissolve(event, OPENID)
+      case 'voteDissolve':
+        return await voteDissolve(event, OPENID)
+      case 'cancelDissolve':
+        return await cancelDissolve(event, OPENID)
+      case 'get':
+        return await get(event)
+      default:
+        return fail('未知操作：' + action)
+    }
+  } catch (err) {
+    if (err.message === '房间已更新，请刷新后重试') return fail(err.message)
+    console.error('[room]', action, err)
+    const detail = err && (err.stack || err.message) ? String(err.stack || err.message) : '服务异常，请稍后重试'
+    return fail(detail.slice(0, 300))
+  }
+}

@@ -1,0 +1,24 @@
+<view class="container" wx:if="{{yaku}}">
+  <view class="card detail-head">
+    <view class="row detail-title-row">
+      <view class="detail-name">{{yaku.name}}</view>
+      <view class="yaku-han {{yaku.type === 'yakuman' ? 'han-yakuman' : ''}}">{{yaku.hanText}}</view>
+    </view>
+    <view class="detail-type">{{typeText}}</view>
+  </view>
+
+  <view class="card">
+    <view class="section-title">成立条件</view>
+    <view class="detail-text">{{yaku.cond}}</view>
+  </view>
+
+  <view class="card" wx:if="{{yaku.desc}}">
+    <view class="section-title">说明</view>
+    <view class="detail-text">{{yaku.desc}}</view>
+  </view>
+
+  <view class="card">
+    <view class="section-title">鸣牌限制</view>
+    <view class="detail-text">{{openText}}</view>
+  </view>
+</view>

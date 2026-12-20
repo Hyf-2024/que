@@ -1,0 +1,40 @@
+.detail-head {
+  padding-bottom: 36rpx;
+}
+
+.detail-title-row {
+  justify-content: space-between;
+  gap: 24rpx;
+}
+
+.detail-name {
+  font-size: 44rpx;
+  font-weight: 700;
+  color: #f8e4b0;
+}
+
+.detail-type {
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  color: rgba(243, 239, 228, 0.55);
+}
+
+.yaku-han {
+  flex-shrink: 0;
+  font-size: 28rpx;
+  color: #f8e4b0;
+  background: rgba(212, 180, 106, 0.18);
+  padding: 8rpx 20rpx;
+  border-radius: 12rpx;
+  align-self: flex-start;
+}
+
+.han-yakuman {
+  color: #ff9c9c;
+  background: rgba(220, 80, 80, 0.2);
+}
+
+.detail-text {
+  font-size: 28rpx;
+  color: #f3efe4;
+}

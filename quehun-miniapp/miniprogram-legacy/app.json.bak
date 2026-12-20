@@ -1,0 +1,20 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/create/create",
+    "pages/room/room",
+    "pages/assistant/assistant",
+    "pages/yaku/yaku",
+    "pages/yaku-detail/yaku-detail"
+  ],
+  "window": {
+    "backgroundTextStyle": "light",
+    "navigationBarBackgroundColor": "#0d2b1e",
+    "navigationBarTitleText": "雀魂对局助手",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0d2b1e"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

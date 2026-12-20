@@ -1,0 +1,46 @@
+<view class="container">
+  <!-- 搜索 -->
+  <view class="search-box">
+    <input
+      class="input search-input"
+      placeholder="搜索番型，如：立直、混一色"
+      value="{{keyword}}"
+      bindinput="onKeyword"
+      confirm-type="search"
+    />
+  </view>
+
+  <!-- 筛选 -->
+  <scroll-view scroll-x class="filter-scroll" enhanced show-scrollbar="{{false}}">
+    <view class="filter-row">
+      <view
+        wx:for="{{filters}}"
+        wx:key="value"
+        class="filter-chip {{filter === item.value ? 'chip-active' : ''}}"
+        data-value="{{item.value}}"
+        bindtap="onFilter"
+      >{{item.label}}</view>
+    </view>
+  </scroll-view>
+
+  <view class="text-muted result-count">共 {{list.length}} 条</view>
+
+  <!-- 列表 -->
+  <view
+    wx:for="{{list}}"
+    wx:key="id"
+    class="card yaku-item"
+    data-id="{{item.id}}"
+    bindtap="goDetail"
+  >
+    <view class="row yaku-row">
+      <view class="yaku-main">
+        <view class="yaku-name">{{item.name}}</view>
+        <view class="yaku-cond">{{item.cond}}</view>
+      </view>
+      <view class="yaku-han {{item.type === 'yakuman' ? 'han-yakuman' : ''}}">{{item.hanText}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{!list.length}}" class="empty">没有匹配的番型</view>
+</view>

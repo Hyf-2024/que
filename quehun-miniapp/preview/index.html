@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>雀魂对局助手 · 本地预览</title>
+<style>
+  html, body { margin: 0; background: #222; font-family: sans-serif; }
+  #bar { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; color: #ddd; font-size: 12px; background: #111; }
+  #log { display: none }
+  #bar a { color: #9cf; margin-right: 6px; }
+  #wrap { position: relative; width: 812px; height: 375px; margin: 10px auto; box-shadow: 0 0 0 1px #444; }
+  canvas { display: block; width: 812px; height: 375px; }
+  #toast { position: absolute; left: 0; right: 0; top: 40px; text-align: center; color: #fff; font-size: 13px; pointer-events: none; text-shadow: 0 1px 2px #000; }
+</style>
+</head>
+<body>
+<div id="bar">
+  页面：
+  <a href="#home">首页</a><a href="#create">建房</a><a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
+  <a href="#game-4">四人打牌</a><a href="#game-4-call">四人鸣牌</a><a href="#game-3">三人</a><a href="#game-2-build">组牌</a><a href="#game-2">十七步</a><a href="#end">结算</a><a href="#yaku">番型</a>
+  <a href="?small#home">小屏</a><a href="?#home">标准</a><span id="log"></span>
+</div>
+<div id="wrap"><canvas id="cv" width="812" height="375"></canvas><div id="toast"></div></div>
+
+<script src="preview/loader.js"></script>
+<script>
+// 模拟 wx 小游戏环境
+window.addEventListener('hashchange', () => location.reload())
+const cv = document.getElementById('cv')
+const ctx = cv.getContext('2d')
+const small = location.search.includes('small')
+const width = small ? 568 : 812
+const height = small ? 320 : 375
+for (const el of [cv, document.getElementById('wrap')]) {
+  el.style.width = width + 'px'
+  el.style.height = height + 'px'
+}
+const handlers = {}
+let toastTimer = null
+window.wx = {
+  previewOnly: true,
+  getSystemInfoSync: () => ({ windowWidth: width, windowHeight: height, pixelRatio: 2 }),
+  createCanvas: () => cv,
+  onTouchStart: f => { handlers.start = f }, onTouchMove: f => { handlers.move = f }, onTouchEnd: f => { handlers.end = f },
+  onKeyboardInput: f => { handlers.kinput = f }, onKeyboardConfirm: f => { handlers.kconfirm = f }, onKeyboardComplete: () => {},
+  getStorageSync: () => '', setStorageSync: () => {},
+  getLaunchOptionsSync: () => ({}),
+  showToast: o => { const t = document.getElementById('toast'); t.textContent = o.title; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.textContent = '' }, 2000) },
+  shareAppMessage: () => {},
+  showKeyboard: o => { setTimeout(() => { const v = prompt(o.title || '输入', o.defaultValue || ''); if (v != null) { handlers.kinput && handlers.kinput({ value: v }); handlers.kconfirm && handlers.kconfirm({ value: v }) } }, 0) },
+  hideKeyboard: () => {},
+  cloud: {
+    init: () => {},
+    callFunction: ({ name, data }) => {
+      const S = require('preview/scenarios.js')
+      let result
+      if (name === 'room') {
+        if (data.action === 'whoami') result = { code: 0, data: { openid: 'u0' } }
+        else if (data.action === 'get') result = { code: 0, data: S.makeRoom(4, location.hash === '#room-play') }
+        else result = { code: 0, data: { roomId: 'r1', roomNo: '385721' } }
+      } else {
+        const h = location.hash
+        const mode = h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4
+        const phase = h.includes('build') ? 'build' : h.includes('call') ? 'call' : h.includes('end') ? 'end' : 'play'
+        result = { code: 0, data: S.makeGame(mode, phase) }
+      }
+      document.getElementById('log').textContent = '  云调用: ' + name + ' ' + JSON.stringify(data).slice(0, 80)
+      return Promise.resolve({ result })
+    }
+  }
+}
+// 鼠标 → 触摸
+const touch = e => ({ changedTouches: [{ clientX: e.clientX - cv.getBoundingClientRect().left, clientY: e.clientY - cv.getBoundingClientRect().top }] })
+let down = false
+cv.addEventListener('mousedown', e => { down = true; handlers.start && handlers.start(touch(e)) })
+cv.addEventListener('mousemove', e => { if (down) handlers.move && handlers.move(touch(e)) })
+window.addEventListener('mouseup', e => { if (down) { down = false; handlers.end && handlers.end(touch(e)) } })
+
+const app = require('miniprogram/game.js')
+const h = location.hash || '#home'
+if (h === '#create') app.setScreen('create')
+else if (h.startsWith('#room')) { app.setRoom(require('preview/scenarios.js').makeRoom(4, h === '#room-play')); app.setScreen('room') }
+else if (h === '#yaku') app.setScreen('yaku')
+else if (h.startsWith('#game') || h === '#end') {
+  app.setRoom(require('preview/scenarios.js').makeRoom(h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4, true))
+  app.enterGame()
+}
+</script>
+</body>
+</html>
