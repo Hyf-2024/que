@@ -17,7 +17,7 @@
     let src = xhr.responseText
     if (name === 'miniprogram/game.js') {
       // 暴露少量内部状态，便于预览各页面
-      src += '\n;module.exports = { setScreen, setRoom: r => { room = r }, setGameState: g => { gameState = g }, enterGame, refreshGame }'
+      src += '\n;module.exports = { setScreen, setRoom: r => { room = r }, setGameState: g => { gameState = g }, enterGame, refreshGame, openPanel: key => { overlay = key } }'
     }
     const m = { exports: {} }
     cache[name] = m

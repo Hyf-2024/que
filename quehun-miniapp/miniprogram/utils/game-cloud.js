@@ -265,7 +265,7 @@ function ensureOpenid() {
 
 // 实时监听「本人座位视图」。返回 watcher（用 .close() 关闭）；
 // 不支持或权限不足时返回 null，调用方继续依赖轮询兜底。
-function watchGameView(roomId, openid, onChange) {
+function watchGameView(roomId, openid, onChange, onDisconnect) {
   try {
     if (!wx.cloud || state.localMode || !roomId || !openid || typeof wx.cloud.database !== 'function') {
       return null
@@ -281,6 +281,7 @@ function watchGameView(roomId, openid, onChange) {
       },
       onError(err) {
         // 权限未配置/集合不存在/网络断开：关闭监听，轮询仍可保证可用
+        if (!closed && onDisconnect) onDisconnect()
         console.warn('[gameViews watch]', err && (err.errMsg || err.message))
         closed = true
         try { watcher.close() } catch (e) {}

@@ -88,6 +88,7 @@ function settingsLabels(settings, mode) {
   if (mode === 2) {
     return base.concat([
       { label: '番缚', value: minHanLabel(s.minHan, 2) },
+      { label: '出牌限时', value: labelOf('thinkTime', s.thinkTime) },
       { label: '组牌时间', value: labelOf('buildTime', s.buildTime) }
     ])
   }

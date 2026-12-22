@@ -22,7 +22,7 @@ function makeGame(mode, phase) {
   }
   const g = {
     roomId: 'r1', mode, status: 'playing', phase, round: { bakaze: 0, kyoku: 1, honba: 0, riichiSticks: 1 },
-    dealer: 0, turn: 0, wallCount: 50, autoDeadline: Date.now() + 15000, doraIndicators: [12], minHan: 1, settings: {}, meSeat: 0,
+    dealer: 0, turn: 0, wallCount: 50, autoDeadline: Date.now() + 5000, doraIndicators: [12], minHan: 1, settings: {}, meSeat: 0,
     lastDiscard: { seat: 1, tile: { t: 9, id: 999 } }, discardCount: 3, result: null,
     log: [], players
   }

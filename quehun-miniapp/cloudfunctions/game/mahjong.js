@@ -550,7 +550,46 @@ function windName(w) {
   return ['东', '南', '西', '北'][w]
 }
 
+// 从实体牌池构造听牌，不改原数组，也不复制实体牌。
+function pickTenpai(pool) {
+  const bins = Array.from({ length: 34 }, () => [])
+  pool.forEach(t => bins[t.t].push(t))
+  const groups = []
+  for (let i = 0; i < 34; i++) {
+    if (bins[i].length >= 3) groups.push([i, i, i])
+    if (i < 27 && i % 9 <= 6 && bins[i].length && bins[i+1].length && bins[i+2].length) groups.push([i, i+1, i+2])
+  }
+  function finish(types) {
+    const used = Array(34).fill(0)
+    const hand = types.map(t => bins[t][used[t]++])
+    return hand.every(Boolean) && isTenpai(hand, []) ? hand : null
+  }
+  function search(types, start) {
+    if (types.length === 12) {
+      for (let i = 0; i < 34; i++) {
+        if (!bins[i].length) continue
+        const hand = finish(types.concat(i))
+        if (hand) return hand
+      }
+      return null
+    }
+    for (let i = start; i < groups.length; i++) {
+      const next = types.concat(groups[i])
+      if (groups[i].some(t => next.filter(x => x === t).length > bins[t].length)) continue
+      const hand = search(next, i)
+      if (hand) return hand
+    }
+    return null
+  }
+  const standard = search([], 0)
+  if (standard) return standard
+  const pairs = bins.filter(b => b.length >= 2).slice(0, 6).map(b => b[0].t)
+  if (pairs.length === 6) return search(pairs.concat(pairs), 0)
+  return null
+}
+
 module.exports = {
+  pickTenpai,
   HONORS, SUITS, MODE_NAME, tileName,
   buildWall, countsOf, typesOf,
   isWin, waitsOf, isTenpai, shantenOf, decompose,

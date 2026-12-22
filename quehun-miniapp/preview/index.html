@@ -18,7 +18,7 @@
   页面：
   <a href="#home">首页</a><a href="#create">建房</a><a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
   <a href="#game-4">四人打牌</a><a href="#game-4-call">四人鸣牌</a><a href="#game-3">三人</a><a href="#game-2-build">组牌</a><a href="#game-2">十七步</a><a href="#end">结算</a><a href="#yaku">番型</a>
-  <a href="?small#home">小屏</a><a href="?#home">标准</a><span id="log"></span>
+  <a href="?small#home">小屏</a><a href="?#home">标准</a><a href="#game-4-guide">可做番型</a><a href="#game-4-river">牌河</a><span id="log"></span>
 </div>
 <div id="wrap"><canvas id="cv" width="812" height="375"></canvas><div id="toast"></div></div>
 
@@ -36,7 +36,7 @@ for (const el of [cv, document.getElementById('wrap')]) {
   el.style.height = height + 'px'
 }
 const handlers = {}
-let toastTimer = null
+let toastTimer = null, previewGame = null
 window.wx = {
   previewOnly: true,
   getSystemInfoSync: () => ({ windowWidth: width, windowHeight: height, pixelRatio: 2 }),
@@ -46,6 +46,7 @@ window.wx = {
   getStorageSync: () => '', setStorageSync: () => {},
   getLaunchOptionsSync: () => ({}),
   showToast: o => { const t = document.getElementById('toast'); t.textContent = o.title; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.textContent = '' }, 2000) },
+  showModal: o => o.success({confirm: window.confirm(o.content)}),
   shareAppMessage: () => {},
   showKeyboard: o => { setTimeout(() => { const v = prompt(o.title || '输入', o.defaultValue || ''); if (v != null) { handlers.kinput && handlers.kinput({ value: v }); handlers.kconfirm && handlers.kconfirm({ value: v }) } }, 0) },
   hideKeyboard: () => {},
@@ -62,7 +63,7 @@ window.wx = {
         const h = location.hash
         const mode = h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4
         const phase = h.includes('build') ? 'build' : h.includes('call') ? 'call' : h.includes('end') ? 'end' : 'play'
-        result = { code: 0, data: S.makeGame(mode, phase) }
+        result = { code: 0, data: previewGame || (previewGame = S.makeGame(mode, phase)) }
       }
       document.getElementById('log').textContent = '  云调用: ' + name + ' ' + JSON.stringify(data).slice(0, 80)
       return Promise.resolve({ result })
@@ -84,6 +85,9 @@ else if (h === '#yaku') app.setScreen('yaku')
 else if (h.startsWith('#game') || h === '#end') {
   app.setRoom(require('preview/scenarios.js').makeRoom(h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4, true))
   app.enterGame()
+  if(h.includes('guide')) setTimeout(()=>app.openPanel('guide'), 240)
+  if(h.includes('river')) setTimeout(()=>app.openPanel('river'), 240)
+  if(h.includes('menu')) setTimeout(()=>app.openPanel('menu'), 240)
 }
 </script>
 </body>

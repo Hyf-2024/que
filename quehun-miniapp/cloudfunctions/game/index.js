@@ -4,6 +4,8 @@ cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 
 const db = cloud.database()
 const games = db.collection('games')
+const rooms = db.collection('rooms')
+const { expire, IDLE } = require('./idle')
 // 每个座位一份「仅含本人可见信息」的物化视图，供客户端实时 watch；
 // 不能让客户端直接 watch games 原始文档（含所有玩家手牌）。
 let gameViews = null
@@ -13,8 +15,9 @@ const M = require('./mahjong')
 let collectionReady = false
 async function ensureCollection() {
   if (collectionReady) return
-  try { await db.createCollection('games') } catch (err) {}
-  try { await db.createCollection('gameViews') } catch (err) {}
+  await Promise.all(['games', 'gameViews'].map(async name => {
+    try { await db.createCollection(name) } catch (err) {}
+  }))
   collectionReady = true
 }
 
@@ -212,7 +215,7 @@ function finalize(g) {
 function nextRound(g) {
   const r = g.result || {}
   const dealerContinues = r.type === 'ryuukyoku'
-    ? r.tenpai && r.tenpai[g.dealer]
+    ? g.mode !== 2 && r.tenpai && r.tenpai[g.dealer]
     : r.winnerSeat === g.dealer
   const totalRounds = (g.mode === 3 ? 3 : 4) * (g.settings.rounds === 'south' ? 2 : 1)
   if (dealerContinues) {
@@ -297,7 +300,7 @@ function advanceTurn(g) {
   g.callWindow = null
   if (g.mode === 2) {
     // 十七步：双方各打 17 张后流局
-    if (g.players.every(p => p.discards.length >= 17)) return settle(g, 'ryuukyoku', [])
+    if (g.players.every(p => p.discards.length >= 17) || !g.players[(g.turn + 1) % n].queue.length) return settle(g, 'ryuukyoku', [])
     g.turn = (g.turn + 1) % n
     g.phase = 'play'
     return
@@ -429,6 +432,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
 
   let tile
   if (g.mode === 2) {
+    if (me.discards.length >= 17) return '已打满 17 张'
     const qi = me.queue.findIndex(x => x.id === tileId)
     if (qi < 0) return '这张牌不在待打牌中'
     tile = me.queue.splice(qi, 1)[0]
@@ -473,41 +477,16 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   return null
 }
 
-// 托管选牌：优先向听数最小；同分时优先安全牌/字牌/幺九（稳守）。
+// 超时默认摸切。吃碰后没有摸牌，固定选手牌末张。
 function chooseAutoDiscard(g, p) {
-  if (g.mode === 2) {
-    const q = p.queue.length ? p.queue : p.hand
-    return q[Math.floor(Math.random() * q.length)].id
-  }
-  if (p.riichi && p.drawnId != null) return p.drawnId
-
-  const riichiOpponents = g.players.filter(q => q.seat !== p.seat && q.riichi)
-  const candidates = p.hand.map(tile => {
-    const rest = p.hand.filter(x => x.id !== tile.id).map(x => x.t)
-    let shanten = 99
-    try { shanten = M.shantenOf(rest, p.melds.length) } catch (err) {}
-    // 对所有立直家都是现物（其牌河里出现过）则更安全
-    let safety = 0
-    if (riichiOpponents.length) {
-      const allGenbutsu = riichiOpponents.every(q => q.discards.some(d => d.t === tile.t))
-      if (allGenbutsu) safety -= 12
-      else if (riichiOpponents.some(q => q.discards.some(d => d.t === tile.t))) safety -= 4
-    }
-    if (tile.t >= 27) safety -= 2          // 字牌
-    else if (tile.t % 9 === 0 || tile.t % 9 === 8) safety -= 1 // 幺九
-    const score = shanten * 100 + safety + Math.random() * 0.5
-    return { id: tile.id, score }
-  })
-  candidates.sort((a, b) => a.score - b.score)
-  return candidates[0].id
+  if (g.mode === 2) return p.queue.length ? p.queue[0].id : null
+  if (p.drawnId != null && p.hand.some(t => t.id === p.drawnId)) return p.drawnId
+  return p.hand.length ? p.hand[p.hand.length - 1].id : null
 }
 
 function hostTimeoutMs(g) {
-  const sec = Number(g.settings && g.settings.thinkTime)
-  if (sec === 0) return 0 // 测试/云端模拟用：立即托管
-  // 线上取「思考设置」与 15 秒托管宽限的较大值，避免真人短暂犹豫被接管
-  const base = Number.isFinite(sec) && sec >= 1 ? sec * 1000 : 5000
-  return Math.max(15000, base)
+  const sec = Number(g.settings.thinkTime)
+  return [0, 3, 5, 10].includes(sec) ? sec * 1000 : 5000
 }
 
 function autoSig(g) {
@@ -516,10 +495,7 @@ function autoSig(g) {
     g.phase, g.turn, g.discardCount, g.kanCount || 0,
     g.lastDiscard && g.lastDiscard.tile ? g.lastDiscard.tile.id : '',
     w ? [
-      w.discard.seat, w.discard.tile.id,
-      (w.passed || []).join(''),
-      (w.pendingRons || []).join(''),
-      w.pendingCall ? w.pendingCall.seat + w.pendingCall.type : ''
+      w.discard.seat, w.discard.tile.id
     ].join('_') : '',
     g.result ? g.result.type + ':' + (g.result.winnerSeat || '') : ''
   ].join('|')
@@ -528,14 +504,13 @@ function autoSig(g) {
 // 超时/掉线托管：在任意请求进入时惰性推进一个超时动作。返回是否发生变更。
 function maybeAutoAct(g) {
   if (!g || g.status !== 'playing') return false
-  if (g.mode === 2 && g.phase === 'build') return false // 组牌超时由原有 autoBuild 处理
+  if (g.phase === 'end' || g.phase === 'build') return false // 组牌超时由 advanceExpired 处理
 
   const sig = autoSig(g)
   const now = Date.now()
-  if (g.autoSig !== sig) {
+  if (g.autoSig !== sig || !g.autoDeadline) {
     g.autoSig = sig
-    const delay = g.phase === 'end' ? (hostTimeoutMs(g) === 0 ? 0 : 20000) : hostTimeoutMs(g)
-    g.autoDeadline = now + delay
+    g.autoDeadline = now + hostTimeoutMs(g)
     return true // 首次设置截止时间也需要持久化
   }
   if (!g.autoDeadline || now < g.autoDeadline) return false
@@ -543,12 +518,6 @@ function maybeAutoAct(g) {
   // 截止：清空签名，动作后状态变化会重新计时
   g.autoSig = ''
   g.autoDeadline = 0
-
-  if (g.phase === 'end') {
-    if (g.status === 'end') return false
-    nextRound(g)
-    return true
-  }
 
   if (g.phase === 'play') {
     const p = g.players.find(q => q.seat === g.turn)
@@ -561,6 +530,10 @@ function maybeAutoAct(g) {
       return true
     }
     const tileId = chooseAutoDiscard(g, p)
+    if (tileId == null) {
+      settle(g, 'ryuukyoku', [])
+      return true
+    }
     const err = applyDiscard(g, p.seat, tileId, false)
     if (err) return false
     log(g, { type: 'host', seat: p.seat, action: 'discard' })
@@ -569,7 +542,6 @@ function maybeAutoAct(g) {
 
   if (g.phase === 'call' && g.callWindow) {
     const w = g.callWindow
-    let acted = false
     Object.keys(w.eligible).map(Number).forEach(seat => {
       const opts = w.eligible[seat]
       const decided = w.passed.indexOf(seat) >= 0 ||
@@ -584,12 +556,9 @@ function maybeAutoAct(g) {
       } else {
         w.passed.push(seat)
       }
-      acted = true
     })
-    if (acted) {
-      resolveWindow(g)
-      return true
-    }
+    resolveWindow(g)
+    return true
   }
   return false
 }
@@ -640,7 +609,6 @@ function publicView(g, openid) {
     mine.drawnId = me.drawnId == null ? null : me.drawnId
     mine.melds = me.melds.map(m => ({ type: m.type, tiles: m.tiles.map(t => ({ t: t.t, red: !!t.red })), from: m.from }))
     mine.jikaze = jikazeOf(g, me.seat)
-    const types = M.typesOf(me.hand)
     const myTurn = g.phase === 'play' && g.turn === me.seat
     mine.canRiichi = g.mode !== 2 && myTurn && me.melds.every(m => m.type === 'ankan') && !me.riichi && me.score >= 1000 &&
       me.hand.some(tile => M.isTenpai(me.hand.filter(x => x.id !== tile.id), me.melds))
@@ -667,8 +635,7 @@ function publicView(g, openid) {
 }
 
 async function findGame(roomId) {
-  const res = await games.where({ roomId }).limit(1).get()
-  return res.data[0] || null
+  return (await games.where({ _id: 'g_' + roomId }).limit(1).get()).data[0] || null
 }
 
 async function publishViews(g) {
@@ -696,14 +663,25 @@ async function publishViews(g) {
   }
 }
 
-async function saveGame(g) {
+async function saveGame(g, human = true) {
   // 动作落库时同时启动计时，避免下一次轮询仅为计时而改变版本。
   if (g.status === 'playing' && g.phase !== 'build' && g.autoSig !== autoSig(g)) maybeAutoAct(g)
+  const hasVersion = Number.isInteger(g.version)
   const version = g.version || 0
   g.version = version + 1
+  g.lastHumanAt = human ? Date.now() : (g.lastHumanAt || g.updatedAt || g.createdAt)
   g.updatedAt = Date.now()
   const data = clone(g)
   delete data._id
+  // 常规操作用版本条件原子更新，旧局首次写入和跨集合终局仍用事务。
+  if (hasVersion && g.status === 'playing') {
+    for (const key of ['round', 'lastDiscard', 'callWindow', 'result']) {
+      if (data[key]) data[key] = db.command.set(data[key])
+    }
+    const result = await games.where({ _id: g._id, version, status: 'playing' }).update({ data })
+    if (!result.stats || result.stats.updated !== 1) throw new Error('牌局已更新，请刷新后重试')
+    return publishViews(g)
+  }
   await db.runTransaction(async tx => {
     const ref = tx.collection('games').doc(g._id)
     const current = (await ref.get()).data
@@ -722,19 +700,72 @@ async function saveGame(g) {
   await publishViews(g)
 }
 
+function advanceExpired(g) {
+  if (g.status !== 'playing') return false
+  if (g.phase !== 'build') {
+    if (g.phase === 'play') {
+      const p = g.players[g.turn]
+      if (!(g.mode === 2 ? p.queue : p.hand).length) {
+        settle(g, 'ryuukyoku', [])
+        return true
+      }
+    }
+    return maybeAutoAct(g)
+  }
+  if (Date.now() < g.buildDeadline) return false
+  for (const p of g.players) {
+    if (p.buildDone) continue
+    const hand = M.pickTenpai(p.pool)
+    if (!hand) {
+      settle(g, 'ryuukyoku', [])
+      return true
+    }
+    p.hand = hand
+    p.queue = p.pool.filter(t => !hand.includes(t))
+    p.buildDone = true
+    p.hosting = true
+  }
+  g.phase = 'play'
+  g.turn = g.dealer
+  g.players.forEach(p => { p.riichi = true })
+  log(g, { type: 'buildDone', auto: true })
+  return true
+}
+
+// 即使所有人离线，定时触发器也能推进超时回合并回收旧房间。
+async function sweep() {
+  const active = await rooms.where({ status: db.command.in(['waiting', 'playing']) }).limit(100).get()
+  await Promise.all(active.data.map(async room => {
+    try {
+      const r = await expire(db, room)
+      if (!r || r.status !== 'playing') return
+      const g = await findGame(r._id)
+      if (g && advanceExpired(g)) await saveGame(g, false)
+    } catch (err) {
+      console.warn('[clock]', room._id, err.message)
+    }
+  }))
+  return ok({ checked: active.data.length })
+}
+
 exports.main = async event => {
-  await ensureCollection()
   const { OPENID } = cloud.getWXContext()
   const action = event.action
+  if (!OPENID && event.Type === 'Timer' && event.TriggerName === 'friendRoomClock') return sweep()
+  if (!OPENID) return fail('需要登录')
 
   try {
     if (action === 'init') {
       const roomId = String(event.roomId || '')
       if (!roomId) return fail('缺少房间参数')
-      const room = (await db.collection('rooms').doc(roomId).get()).data
+      const [raw, exist] = await Promise.all([rooms.doc(roomId).get(),
+        findGame(roomId).catch(async err => {
+          await ensureCollection()
+          return findGame(roomId)
+        })])
+      const room = await expire(db, raw.data)
       if (!room || room.status !== 'playing') return fail('房间不存在或未开局')
       if (!room.players.some(p => p.openid === OPENID)) return fail('你不在该房间中')
-      const exist = await findGame(roomId)
       if (exist) return exist.players.some(p => p.openid === OPENID)
         ? ok(publicView(exist, OPENID)) : fail('你不在该对局中')
 
@@ -752,6 +783,7 @@ exports.main = async event => {
       // 同一房间只建一份牌局：固定 _id，重复创建时返回已有牌局
       const g = {
         _id: 'g_' + roomId,
+        version: 0,
         roomId,
         mode,
         status: 'playing',
@@ -770,6 +802,7 @@ exports.main = async event => {
         callWindow: null,
         result: null,
         log: [],
+        lastHumanAt: room.updatedAt || Date.now(),
         createdAt: Date.now(),
         updatedAt: Date.now()
       }
@@ -794,37 +827,24 @@ exports.main = async event => {
     if (!g) return fail('对局不存在')
     const me = g.players.find(p => p.openid === OPENID)
     if (!me) return fail('你不在该对局中')
+    if (g.status === 'playing' && Date.now() - (g.lastHumanAt || g.updatedAt) >= IDLE) {
+      const r = await expire(db, (await rooms.doc(g.roomId).get()).data)
+      if (!r || r.status === 'ended') return ok(publicView(await findGame(g.roomId), OPENID))
+    }
     if (action !== 'get' && event.expectedVersion != null && event.expectedVersion !== (g.version || 0)) {
       return fail('牌局已更新，请刷新后重试')
     }
 
-    // ---------- 超时自动组牌（十七步）：任何请求进来都先检查 ----------
-    if (g.mode === 2 && g.phase === 'build' && g.buildDeadline && Date.now() > g.buildDeadline) {
-      g.players.forEach(p => {
-        if (p.buildDone) return
-        const pick = autoBuild(p.pool)
-        p.hand = pick.hand
-        p.queue = pick.queue
-        p.buildDone = true
-      })
-      g.phase = 'play'
-      g.turn = g.dealer
-      g.players.forEach(p => { p.riichi = true })
-      log(g, { type: 'buildDone', auto: true })
-      await saveGame(g)
-    }
-
-    // 超时托管只由轮询/重连的 get 惰性驱动，避免和玩家主动操作竞争
-    if (action === 'get') {
-      if (g.status === 'playing' && maybeAutoAct(g)) {
-        try { await saveGame(g) } catch (err) {
-          if (err.message !== '牌局已更新，请刷新后重试') throw err
-          return ok(publicView(await findGame(g.roomId), OPENID))
-        }
+    // 服务端在受理动作前判定截止时间，晚到的点击不会作用到下一轮。
+    const armed = g.autoSig === autoSig(g) && g.autoDeadline
+    if ((action === 'get' || g.phase === 'build' || armed) && advanceExpired(g)) {
+      try { await saveGame(g, false) } catch (err) {
+        if (err.message !== '牌局已更新，请刷新后重试') throw err
+        return ok(publicView(await findGame(g.roomId), OPENID))
       }
       return ok(publicView(g, OPENID))
     }
-
+    if (action === 'get') return ok(publicView(g, OPENID))
     if (g.status === 'end') return fail('对局已结束')
 
     // ---------- 十七步组牌 ----------
@@ -981,47 +1001,4 @@ exports.main = async event => {
     if (err.message !== '牌局已更新，请刷新后重试') console.error('[game]', action, err)
     return fail(err.message || '服务异常，请稍后重试')
   }
-}
-
-// 十七步超时：自动找一组听牌
-function autoBuild(pool) {
-  // 用向听数做「换一张牌」下降，保证组出听牌
-  const sh = hand => M.shantenOf(hand.map(x => x.t), 0)
-  let pool2 = pool.slice().sort(() => Math.random() - 0.5)
-  let hand = pool2.slice(0, 13)
-  let rest = pool2.slice(13)
-  let cur = sh(hand)
-  for (let iter = 0; iter < 3000 && cur > 0; iter++) {
-    let improved = false
-    for (let a = 0; a < hand.length && !improved; a++) {
-      for (let b = 0; b < rest.length; b++) {
-        const h2 = hand.slice(); h2[a] = rest[b]
-        const s2 = sh(h2)
-        if (s2 < cur || (s2 === cur && Math.random() < 0.1)) {
-          const tmp = hand[a]; hand = h2; rest[b] = tmp; cur = s2; improved = true; break
-        }
-      }
-    }
-    if (!improved) {
-      pool2 = pool.slice().sort(() => Math.random() - 0.5)
-      hand = pool2.slice(0, 13); rest = pool2.slice(13); cur = sh(hand)
-    }
-  }
-  if (!M.isTenpai(hand, [])) {
-    // 极端情况：退回到七对子形式（34 张里通常能凑出 6 对）
-    const c = new Array(34).fill(0)
-    pool.forEach(x => c[x.t]++)
-    const prefer = []
-    for (let t = 0; t < 34 && prefer.length < 12; t++) if (c[t] >= 2) prefer.push(t, t)
-    if (prefer.length === 12) {
-      const hand2 = []
-      const used = {}
-      pool.forEach(x => { if (prefer.indexOf(x.t) >= 0 && (used[x.t] || 0) < 2) { used[x.t] = (used[x.t] || 0) + 1; hand2.push(x) } })
-      const extra = pool.find(x => hand2.indexOf(x) < 0)
-      if (extra) hand2.push(extra)
-      if (M.isTenpai(hand2, [])) hand = hand2
-    }
-  }
-  const ids = hand.map(t => t.id)
-  return { hand, queue: pool.filter(t => ids.indexOf(t.id) < 0) }
 }

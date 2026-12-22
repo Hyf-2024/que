@@ -12,3 +12,8 @@ test('mahjong.js 云函数副本与小程序副本完全一致（忽略换行符
     .replace(/\r\n/g, '\n').trim()
   assert.equal(b, a, '请把 miniprogram/utils/mahjong.js 同步复制到 cloudfunctions/game/mahjong.js')
 })
+
+test('room 和 game 共用相同的空闲解散规则', () => {
+  const read = name => fs.readFileSync(path.join(__dirname, '..', 'cloudfunctions', name, 'idle.js'), 'utf8')
+  assert.equal(read('room'), read('game'))
+})

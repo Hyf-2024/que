@@ -236,7 +236,7 @@ function analyze(input) {
   all.forEach(i => allCnt[i]++)
 
   const meldCount = melds.length
-  const open = meldCount > 0
+  const open = melds.some(m => !m.concealed)
   const std = decompose(cnt)
   const toitoi = decomposeToitoi(cnt)
   const pairs7 = decomposePairs(cnt)

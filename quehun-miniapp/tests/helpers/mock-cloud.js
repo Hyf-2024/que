@@ -9,14 +9,19 @@ function createCloudMock() {
   const identity = new AsyncLocalStorage()
 
   let transactions = Promise.resolve()
-  const collection = () => ({
+  const collection = name => ({
     where(query) {
       const match = () => [...docs.values()].filter(d =>
-        Object.keys(query || {}).every(k => d[k] === query[k]))
+        Object.keys(query || {}).every(k => Array.isArray(query[k]) ? d._id && !d.roomId && query[k].includes(d[k]) : d[k] === query[k]))
       return {
         limit() { return this },
         orderBy() { return this },
-        get: async () => ({ data: structuredClone(match()) })
+        get: async () => ({ data: structuredClone(match()) }),
+        update: async ({data}) => {
+          const rows = match()
+          rows.forEach(r => docs.set(r._id, Object.assign({}, r, structuredClone(data))))
+          return {stats:{updated:rows.length}}
+        }
       }
     },
     doc(id) {
@@ -52,6 +57,7 @@ function createCloudMock() {
         return result
       },
       collection,
+      command: { in: values => values, set: value => value },
       createCollection: async () => ({})
     }),
     getWXContext: () => ({ OPENID: identity.getStore() })
@@ -76,7 +82,7 @@ function createCloudMock() {
   return {
     docs,
     seedRoom(roomId, mode, players, settings = {}) {
-      docs.set(roomId, { _id: roomId, mode, players, settings, status: 'playing' })
+      docs.set(roomId, { _id: roomId, updatedAt: Date.now(), mode, players, settings, status: 'playing' })
     },
     callAs,
     restore() { Module._load = origLoad }

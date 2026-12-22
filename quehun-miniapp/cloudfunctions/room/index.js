@@ -88,7 +88,12 @@ async function genRoomNo() {
   throw new Error('房间号生成失败，请重试')
 }
 
+const { expire } = require('./idle')
 async function findRoom(event) {
+  return expire(db, await lookupRoom(event))
+}
+
+async function lookupRoom(event) {
   if (event.roomId) {
     const res = await rooms.doc(event.roomId).get()
     return res.data || null
@@ -116,6 +121,7 @@ async function create(event, openid) {
 
   const data = {
     roomNo,
+    version: 0,
     mode,
     status: 'waiting',
     settings,
@@ -131,6 +137,12 @@ async function create(event, openid) {
 // 所有基于旧快照生成的房间修改都要校验版本，避免同时加入或投票时覆盖。
 async function commitRoom(room, change) {
   const version = room.version || 0
+  if (change && Number.isInteger(room.version) && room.status === 'waiting') {
+    const data = Object.assign({}, change.data, { version: version + 1 })
+    const result = await rooms.where({ _id: room._id, version, status: 'waiting' }).update({ data })
+    if (!result.stats || result.stats.updated !== 1) throw new Error('房间已更新，请刷新后重试')
+    return
+  }
   await db.runTransaction(async tx => {
     const ref = tx.collection('rooms').doc(room._id)
     const current = (await ref.get()).data
@@ -160,7 +172,7 @@ async function join(event, openid) {
   await commitRoom(room, {
     data: { players, updatedAt: Date.now() }
   })
-  return ok({ roomId: room._id, roomNo: room.roomNo })
+  return ok(Object.assign(publicRoom(room), { players, version: (room.version || 0) + 1, updatedAt: Date.now() }))
 }
 
 async function leave(event, openid) {
@@ -189,20 +201,24 @@ async function leave(event, openid) {
   return ok({})
 }
 
-async function ready(event, openid) {
+async function ready(event, openid, retries = 2) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在')
   if (room.status !== 'waiting') return fail('对局已开始')
-  if (!room.players.some(p => p.openid === openid)) return fail('你不在该房间中')
-
-  const ready = !!event.ready
-  const players = room.players.map(p =>
-    p.openid === openid ? Object.assign({}, p, { ready }) : p
-  )
-  await commitRoom(room, {
-    data: { players, updatedAt: Date.now() }
-  })
-  return ok({ ready })
+  const me = room.players.find(p => p.openid === openid)
+  if (!me) return fail('你不在该房间中')
+  const desired = !!event.ready
+  if (me.ready === desired) return ok(Object.assign(publicRoom(room), { ready: desired }))
+  const players = room.players.map(p => p === me ? Object.assign({}, p, { ready: desired }) : p)
+  const updatedAt = Date.now()
+  try {
+    await commitRoom(room, { data: { players, updatedAt } })
+  } catch (err) {
+    // 三位好友可以同时点准备。重新读取后仅改自己的状态，开局后不重放。
+    if (retries && err.message === '房间已更新，请刷新后重试') return ready(event, openid, retries - 1)
+    throw err
+  }
+  return ok(Object.assign(publicRoom(room), { players, ready: desired, version: (room.version || 0) + 1, updatedAt }))
 }
 
 async function updateSettings(event, openid) {
@@ -231,7 +247,7 @@ async function start(event, openid) {
   await commitRoom(room, {
     data: { status: 'playing', startedAt: Date.now(), updatedAt: Date.now() }
   })
-  return ok({ status: 'playing' })
+  return ok(Object.assign(publicRoom(room), { status: 'playing', version: (room.version || 0) + 1, updatedAt: Date.now() }))
 }
 
 async function get(event) {
@@ -271,6 +287,7 @@ async function abortGame(roomId, reason) {
     await games.doc(g._id).update({
       data: {
         status: 'end',
+        version: (g.version || 0) + 1,
         phase: 'end',
         aborted: true,
         abortReason: reason || '玩家投票解散',
@@ -333,6 +350,7 @@ async function voteDissolve(event, openid) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在')
   if (!room.players.some(p => p.openid === openid)) return fail('你不在该房间中')
+  if (room.status !== 'playing') return fail('房间已关闭')
   const vote = room.dissolveVote
   if (!vote || vote.status !== 'open') return fail('当前没有进行中的解散投票')
 
@@ -371,7 +389,7 @@ async function cancelDissolve(event, openid) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在')
   if (room.ownerOpenid !== openid) return fail('只有房主可以取消投票')
-  if (!room.dissolveVote || room.dissolveVote.status !== 'open') return ok(publicRoom(room))
+  if (room.status !== 'playing' || !room.dissolveVote || room.dissolveVote.status !== 'open') return ok(publicRoom(room))
   const dissolveVote = Object.assign({}, room.dissolveVote, { status: 'canceled', finishedAt: Date.now() })
   await commitRoom(room, { data: { dissolveVote, updatedAt: Date.now() } })
   return ok(publicRoom(await findRoom({ roomId: room._id })))
@@ -385,7 +403,7 @@ exports.main = async event => {
     }
     const { OPENID } = cloud.getWXContext()
     action = event.action
-    await ensureCollection()
+    if (action === 'create') await ensureCollection()
     switch (action) {
       case 'whoami':
         return ok({ openid: OPENID })
