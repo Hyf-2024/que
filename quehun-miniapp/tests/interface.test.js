@@ -84,3 +84,57 @@ test('出牌先反馈，网络失败撤销临时显示，不改真实手牌',asy
   run('render()')
   assert.equal(run('handRects.length'),14)
 })
+
+test('十七步保存和使用方案、撤销、重置均保留实体牌',()=>{
+  const {run,tap}=launch(2,'build')
+  tap(205,292)
+  const saved=run("buildSelection.join(',')")
+  tap(148,20)
+  assert.equal(run('overlay'),'plans')
+  tap(422,90)
+  tap(520,24)
+  tap(340,292)
+  assert.equal(run('buildSelection.length'),0)
+  tap(148,20)
+  tap(501,90)
+  assert.equal(run("buildSelection.join(',')"),saved)
+  assert.equal(run("new Set(buildSelection.concat(buildOrder)).size"),34)
+  tap(210,20)
+  assert.equal(run('buildSelection.length'),0)
+})
+
+test('点击摸牌查看听牌和未见数，横向手动排序不出牌',()=>{
+  const {run,tap,move,texts}=launch(4,'play')
+  const row=run('handRects')
+  const d=row[13]
+  tap(d.x+5,d.y+20)
+  assert.ok(texts.some(s=>/听 .*未见/.test(s)))
+  assert.equal(run('focusType'),33)
+  run('prefs.sort=false')
+  try {
+    move(row[0].x+5,row[0].y+20,row[2].x+5,row[2].y+20)
+    assert.equal(run('handOrder[2]'),row[0].id)
+    assert.equal(run('pendingDiscard'),null)
+  } finally { run('prefs.sort=true') }
+})
+
+test('结算显示和牌、宝牌分类和终局续局入口',()=>{
+  const {run,texts}=launch(4,'end')
+  run("g.status='end'; render()")
+  assert.ok(texts.some(s=>s.includes('赤 1')))
+  assert.ok(texts.includes('原班再来一局'))
+})
+
+test('拖动预览不动原始队列，满 13 张可换入换出，撤销恢复顺序',()=>{
+  const {run,move,tap}=launch(2,'build')
+  tap(205,292)
+  const original=run("buildSelection.join(',')")
+  const [a,b]=run('[buildRects[0],buildRects.find(r=>r.y>trayY)]')
+  run('relocated(buildOrder[0],true,buildSelection[0])')
+  assert.equal(run("buildSelection.join(',')"),original)
+  move(a.x+3,a.y+3,b.x+3,b.y+3)
+  assert.equal(run('buildSelection[0]'),a.id)
+  assert.equal(run('buildOrder[0]'),b.id)
+  tap(210,20)
+  assert.equal(run("buildSelection.join(',')"),original)
+})

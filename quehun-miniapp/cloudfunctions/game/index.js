@@ -188,10 +188,27 @@ function settle(g, type, winners, ctx) {
       han: sc.han, fu: sc.fu, label: sc.label, yaku: sc.yaku, yakuman: sc.yakuman, deltas, dealer
     }
   }
+  // 只在结算后展示赢家的牌面。牌池、待打区和实体编号不进入结算。
+  if (winners.length) {
+    const p = winners[0].player
+    const win = type === 'tsumo' ? p.hand.find(t => t.id === p.drawnId) : g.callWindow.discard.tile
+    const face = t => ({ t: t.t, red: !!t.red })
+    result.reveal = {
+      hand: p.hand.filter(t => t !== win).map(face),
+      melds: p.melds.map(m => m.tiles.map(face)),
+      win: face(win),
+      dora: g.doraIndicators.slice(),
+      ura: p.riichi ? (g.uraIndicators || []).slice() : []
+    }
+    result.tile = win.t
+  }
   g.phase = 'end'
   g.result = result
   g.callWindow = null
-  log(g, { type: 'result', result })
+  // 展示信息已在 result / previous 中，避免重复传输和牌图。
+  const summary = Object.assign({}, result)
+  delete summary.reveal
+  log(g, { type: 'result', result: summary })
 }
 
 // 同分按起庄座次排。四人使用房间马点，三人取外档，双人只看点差。
@@ -214,6 +231,10 @@ function finalize(g) {
 
 function nextRound(g) {
   const r = g.result || {}
+  const previous = {
+    result: r, mode: g.mode, round: Object.assign({}, g.round),
+    players: g.players.map(({ seat, nickname, score }) => ({ seat, nickname, score }))
+  }
   const dealerContinues = r.type === 'ryuukyoku'
     ? g.mode !== 2 && r.tenpai && r.tenpai[g.dealer]
     : r.winnerSeat === g.dealer
@@ -230,6 +251,7 @@ function nextRound(g) {
     g.status = 'end'
     return false
   }
+  g.previous = previous
   dealRound(g)
   return true
 }
@@ -410,6 +432,9 @@ function executeCall(g, pc) {
     if (got.length !== 3) { advanceTurn(g); return }
     p.melds.push({ type: 'kan', tiles: [tile].concat(got), from: w.discard.seat })
   }
+  // 牌河保留出牌记录，用标记避免在可见张数里重复计算被鸣走的牌。
+  const source = g.players[w.discard.seat].discards.find(d => d.id === tile.id)
+  if (source) source.called = true
   g.players.forEach(q => { q.ippatsu = false })
   p.drawnId = null
   g.lastDiscard = null
@@ -467,6 +492,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
     const waits = M.waitsOf(M.typesOf(me.hand), me.melds.length)
     if (me.discards.some(d => waits.indexOf(d.t) >= 0)) me.furiten = true
   }
+  g.recentSeat = me.seat
   g.lastDiscard = { seat: me.seat, tile }
   g.discardCount += 1
   log(g, { type: 'discard', seat: me.seat, tile: tile.t, riichi: !!tile.riichi })
@@ -587,6 +613,8 @@ function publicView(g, openid) {
     updatedAt: g.updatedAt || 0,
     discardCount: g.discardCount,
     result: g.result,
+    previous: g.previous || null,
+    recentSeat: g.discardCount ? g.recentSeat : null,
     log: g.log.slice(-12),
     players: g.players.map(p => ({
       seat: p.seat,
@@ -594,7 +622,7 @@ function publicView(g, openid) {
       score: p.score,
       handCount: p.hand.length,
       melds: p.melds.map(m => ({ type: m.type, tiles: m.tiles.map(t => ({ t: t.t, red: !!t.red })), from: m.from })),
-      discards: p.discards.map(d => ({ t: d.t, red: !!d.red, riichi: !!d.riichi })),
+      discards: p.discards.map(d => ({ t: d.t, red: !!d.red, riichi: !!d.riichi, called: !!d.called })),
       riichi: p.riichi,
       buildDone: p.buildDone,
       hosting: !!p.hosting,
@@ -675,7 +703,7 @@ async function saveGame(g, human = true) {
   delete data._id
   // 常规操作用版本条件原子更新，旧局首次写入和跨集合终局仍用事务。
   if (hasVersion && g.status === 'playing') {
-    for (const key of ['round', 'lastDiscard', 'callWindow', 'result']) {
+    for (const key of ['round', 'lastDiscard', 'callWindow', 'result', 'previous']) {
       if (data[key]) data[key] = db.command.set(data[key])
     }
     const result = await games.where({ _id: g._id, version, status: 'playing' }).update({ data })

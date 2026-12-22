@@ -33,13 +33,27 @@ function makeGame(mode, phase) {
   }
   if (phase === 'build') {
     g.players[1].buildDone = false
-    g.players[0].pool = MJ.buildWall(2, true).slice(0, 34).map(t => ({ id: t.id, t: t.t, red: t.red }))
+    g.minHan=5
+    g.players.forEach(p=>{p.discards=[];p.hand=[]})
+    g.players[0].pool = MJ.buildWall(2, true, () => (seed = seed * 16807 % 2147483647) / 2147483647).slice(0, 34).map(t => ({ id: t.id, t: t.t, red: t.red }))
     g.players[0].buildDone = false
     g.buildDeadline = Date.now() + 170000
   }
   if (phase === 'end') {
     g.result = { type: 'ron', winnerSeat: 1, fromSeat: 0, tile: 9, han: 3, fu: 40, label: '', yaku: [{ name: '立直', han: 1 }, { name: '一发', han: 1 }, { name: '宝牌', han: 1 }], deltas: { 0: -5200, 1: 5200, 2: 0, 3: 0 } }
+    g.result.reveal = {
+      hand:[0,1,2,3,4,5,11,12,13,23,24,25,9].map(t=>({t,red:t===4})),
+      win:{t:9},melds:[],dora:[19],ura:[26]
+    }
     g.players[1].score = 30200; g.players[0].score = 19800
+  }
+  if (mode === 4 && phase === 'play') {
+    const p=players[0]
+    p.hand=[0,1,2,3,4,5,10,11,12,21,22,31,31,33].map((t,id)=>({id,t,red:t===4}))
+    p.drawnId=13
+    players[1].discards[1]={t:33}
+    players[1].discards[2]={t:9}
+    g.recentSeat=1
   }
   for (const p of players) {
     p.handCount -= 3 * p.melds.length

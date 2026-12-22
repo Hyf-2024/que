@@ -18,7 +18,7 @@
   页面：
   <a href="#home">首页</a><a href="#create">建房</a><a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
   <a href="#game-4">四人打牌</a><a href="#game-4-call">四人鸣牌</a><a href="#game-3">三人</a><a href="#game-2-build">组牌</a><a href="#game-2">十七步</a><a href="#end">结算</a><a href="#yaku">番型</a>
-  <a href="?small#home">小屏</a><a href="?#home">标准</a><a href="#game-4-guide">可做番型</a><a href="#game-4-river">牌河</a><span id="log"></span>
+  <a href="?small#home">小屏</a><a href="?#home">标准</a><a href="#game-4-guide">可做番型</a><a href="#game-4-river">牌河</a><a href="#game-4-hint">听牌</a><a href="#game-2-build-auto">预估</a><a href="#game-4-menu">菜单</a><span id="log"></span>
 </div>
 <div id="wrap"><canvas id="cv" width="812" height="375"></canvas><div id="toast"></div></div>
 
@@ -56,7 +56,8 @@ window.wx = {
       const S = require('preview/scenarios.js')
       let result
       if (name === 'room') {
-        if (data.action === 'whoami') result = { code: 0, data: { openid: 'u0' } }
+        if (data.action === 'rematch') result = {code:0, data:{roomId:'r1'}}
+        else if (data.action === 'whoami') result = { code: 0, data: { openid: 'u0' } }
         else if (data.action === 'get') result = { code: 0, data: S.makeRoom(4, location.hash === '#room-play') }
         else result = { code: 0, data: { roomId: 'r1', roomNo: '385721' } }
       } else {
@@ -85,6 +86,11 @@ else if (h === '#yaku') app.setScreen('yaku')
 else if (h.startsWith('#game') || h === '#end') {
   app.setRoom(require('preview/scenarios.js').makeRoom(h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4, true))
   app.enterGame()
+  if(h.includes('hint')) setTimeout(()=>app.selectDraw(), 200)
+  if(h.includes('auto')) setTimeout(()=>{
+    const e={changedTouches:[{clientX:width/2-71,clientY:height-26}]}
+    handlers.start(e);handlers.end(e)
+  },240)
   if(h.includes('guide')) setTimeout(()=>app.openPanel('guide'), 240)
   if(h.includes('river')) setTimeout(()=>app.openPanel('river'), 240)
   if(h.includes('menu')) setTimeout(()=>app.openPanel('menu'), 240)

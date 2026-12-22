@@ -43,6 +43,7 @@ function createRoomMock() {
     doc(id) {
       return {
         get: async () => ({ data: stores[name].get(id) || null }),
+        set: async ({data}) => stores[name].set(id,{_id:id,...data}),
         update: async ({ data }) => {
           const cur = stores[name].get(id)
           if (cur) stores[name].set(id, Object.assign({}, cur, data))
@@ -222,4 +223,28 @@ test('解散投票期间房间空闲过期，迟到的投票不能覆盖解散�
   const r = await mock.callAs('u1', { action: 'voteDissolve', roomId, agree: true })
   assert.equal(r.code, 1)
   assert.equal(mock.stores.rooms.get(roomId).endedReason, 'idle')
+})
+
+test('好友同时续局进入同一房间，原局不被改写，其他人无法加入', async t => {
+  const mock = createRoomMock()
+  t.after(mock.restore)
+  const roomId = await startedRoom(mock)
+  const old = mock.stores.rooms.get(roomId)
+  const again = id => mock.callAs(id, { action: 'rematch', roomId })
+  assert.equal((await again('u1')).code, 1)
+  Object.assign(old, { status: 'ended', endedReason: 'finished' })
+  assert.equal((await again('other')).code, 1)
+  const results = await Promise.all(['u1','u2','u1'].map(again))
+  for (const r of results) assert.equal(r.code,0,r.msg)
+  const next = results[0].data.roomId
+  assert.notEqual(next,roomId)
+  assert.ok(results.every(r=>r.data.roomId===next))
+  const fresh=mock.stores.rooms.get(next)
+  assert.equal(fresh.players.length,2)
+  assert.ok(fresh.players.every(p=>!p.ready))
+  assert.deepEqual(fresh.settings,old.settings)
+  assert.equal((await mock.callAs('other',{action:'join',roomId:next})).code,1)
+  assert.equal(mock.stores.rooms.get(roomId).status,'ended')
+  await Promise.all(['u0','u3'].map(again))
+  assert.equal(mock.stores.rooms.get(next).players.length,4)
 })

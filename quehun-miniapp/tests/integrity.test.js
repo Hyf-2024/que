@@ -199,3 +199,36 @@ test('庄家首摸天和、闲家首摸地和均不要求立直', async t => {
     assert.equal(r.data.players[i].tsumo.yaku[0].name, i ? '地和' : '天和')
   }
 })
+
+test('荣和后只展示赢家牌面，下一局仍能查看上局，不带编号或其他手牌',async t=>{
+  const {call,g}=await setup(t)
+  g.phase='call'
+  g.callWindow=windowFor([1])
+  g.players[1].hand=tiles(ready)
+  g.players[1].riichi=true
+  g.uraIndicators=[27]
+  const before=(await call(2,'get')).data
+  assert.equal(before.players[1].hand,undefined)
+  assert.equal(before.result,null)
+  const result=(await call(1,'call',{type:'ron'})).data.result
+  assert.equal(result.reveal.hand.length,13)
+  assert.equal(result.reveal.win.t,31)
+  assert.deepEqual(result.reveal.ura,[27])
+  assert.ok(result.reveal.hand.every(t=>t.id==null))
+  const next=await call(2,'next')
+  assert.equal(next.code,0,next.msg)
+  assert.deepEqual(next.data.previous.result.reveal,result.reveal)
+  assert.ok(next.data.previous.players.every(p=>!p.openid && !p.hand && !p.pool))
+  assert.equal(next.data.result,null)
+})
+
+test('自摸的和牌张单独显示，未立直不展示里宝',async t=>{
+  const {call,g}=await setup(t)
+  g.players[0].hand=tiles([...ready,31])
+  g.players[0].drawnId=13
+  g.uraIndicators=[2]
+  const result=(await call(0,'tsumo')).data.result
+  assert.equal(result.reveal.hand.length,13)
+  assert.equal(result.reveal.win.t,31)
+  assert.deepEqual(result.reveal.ura,[])
+})

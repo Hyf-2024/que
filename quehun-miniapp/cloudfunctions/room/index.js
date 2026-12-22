@@ -109,7 +109,10 @@ async function lookupRoom(event) {
 }
 
 function publicRoom(room) {
-  return Object.assign({}, room, { roomId: room._id })
+  const view = Object.assign({}, room, { roomId: room._id })
+  delete view.roster
+  delete view.rematchId
+  return view
 }
 
 async function create(event, openid) {
@@ -158,6 +161,7 @@ async function join(event, openid) {
   if (room.status !== 'waiting') return fail('对局已开始，无法加入')
   if (room.players.some(p => p.openid === openid)) return ok({ roomId: room._id, roomNo: room.roomNo })
 
+  if (room.roster && !room.roster.includes(openid)) return fail('仅限上局玩家加入')
   if (room.players.length >= room.mode) return fail('房间已满')
 
   const used = room.players.map(p => p.seat)
@@ -175,9 +179,45 @@ async function join(event, openid) {
   return ok(Object.assign(publicRoom(room), { players, version: (room.version || 0) + 1, updatedAt: Date.now() }))
 }
 
+// 同一终局只生成一间续局房。玩家主动确认后才入座，准备状态重新计算。
+async function rematch(event, openid) {
+  const source = await lookupRoom({ roomId: event.roomId })
+  if (!source || source.endedReason !== 'finished' || source.status !== 'ended') return fail('本场尚未正常结束')
+  if (!source.players.some(p => p.openid === openid)) return fail('仅限上局玩家加入')
+  if (source.rematchId) await findRoom({ roomId: source.rematchId })
+  const no = source.rematchId ? null : await genRoomNo()
+  const id = require('crypto').randomBytes(12).toString('hex')
+  return db.runTransaction(async tx => {
+    const old = tx.collection('rooms').doc(source._id)
+    const r = (await old.get()).data
+    if (!r || r.status !== 'ended' || r.endedReason !== 'finished') return fail('本场已关闭')
+    const me = r.players.find(p => p.openid === openid)
+    if (!me) return fail('仅限上局玩家加入')
+    const now = Date.now()
+    const player = Object.assign(sanitizeProfile(me), { openid, ready: false, joinedAt: now, seat: 0 })
+    if (!r.rematchId) {
+      const data = { roomNo: no, mode: r.mode, settings: r.settings, status: 'waiting', version: 0,
+        ownerOpenid: openid, players: [player], roster: r.players.map(p => p.openid),
+        createdAt: now, updatedAt: now }
+      await tx.collection('rooms').doc(id).set({ data })
+      await old.update({ data: { rematchId: id, version: (r.version || 0) + 1 } })
+      return ok({ roomId: id, roomNo: no })
+    }
+    const ref = tx.collection('rooms').doc(r.rematchId)
+    const target = (await ref.get()).data
+    if (!target || target.status === 'ended') return fail('续局房已关闭，请重新建房')
+    if (!target.players.some(p => p.openid === openid)) {
+      if (target.status !== 'waiting' || target.players.length >= target.mode) return fail('续局房已开局或已满')
+      player.seat = target.players.length
+      await ref.update({ data: { players: target.players.concat(player), updatedAt: now, version: target.version + 1 } })
+    }
+    return ok({ roomId: r.rematchId, roomNo: target.roomNo })
+  })
+}
+
 async function leave(event, openid) {
   const room = await findRoom(event)
-  if (!room) return ok({})
+  if (!room || room.status === 'ended') return ok({})
   if (!room.players.some(p => p.openid === openid)) return ok({})
 
   // 对局进行中不允许直接退出（会破坏牌局座位与结算），必须走解散投票
@@ -190,7 +230,7 @@ async function leave(event, openid) {
     .map((p, i) => Object.assign({}, p, { seat: i }))
 
   if (!players.length) {
-    await commitRoom(room, null)
+    await commitRoom(room, room.roster ? { data: { status: 'ended', endedReason: 'empty', players, updatedAt: Date.now() } } : null)
     return ok({})
   }
 
@@ -411,6 +451,8 @@ exports.main = async event => {
         return await create(event, OPENID)
       case 'join':
         return await join(event, OPENID)
+      case 'rematch':
+        return await rematch(event, OPENID)
       case 'leave':
         return await leave(event, OPENID)
       case 'ready':
