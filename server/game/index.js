@@ -144,14 +144,28 @@ function furitenReason(p) {
   if (p.tempFuriten) return p.riichi?'振听 · 立直后放过荣和':'同巡振听 · 下次摸牌解除'
   return ''
 }
-function callOptions(g, discard) {
+function canAbortNine(g,p) {
+  if (g.phase!=='play' || g.turn!==p.seat || p.drawnId==null || !firstTurn(g,p)) return false
+  return new Set(M.typesOf(p.hand).filter(t=>t>=27 || t%9===0 || t%9===8)).size>=9
+}
+function abortAfterDiscard(g) {
+  if (g.mode===2) return ''
+  if (g.kanCount===4 && g.players.filter(p=>p.melds.some(m=>['ankan','kan','kakan'].includes(m.type))).length>1) return '四杠散了'
+  if (g.mode!==4) return ''
+  if (g.players.every(p=>p.riichi)) return '四家立直'
+  const wind=g.players[0].discards[0]?.t
+  if (g.discardCount===4 && wind>=27 && wind<=30 &&
+      g.players.every(p=>!p.melds.length && p.discards.length===1 && p.discards[0].t===wind)) return '四风连打'
+  return ''
+}
+function callOptions(g, discard, ronOnly) {
   const opts = {}
   g.players.forEach(p => {
     if (p.seat === discard.seat) return
     const o = {}
     const rc = ronCheck(g, p, discard.tile, null, true)
     if (rc) o.ron = true
-    if (g.mode !== 2 && !p.riichi && g.wall.length) {
+    if (!ronOnly && g.mode !== 2 && !p.riichi && g.wall.length) {
       const types = M.typesOf(p.hand)
       if (M.ponOption(types, discard.tile.t)) o.pon = true
       if (canKan(g) && M.kanOption(types, discard.tile.t)) o.kan = true
@@ -178,7 +192,9 @@ function settle(g, type, winners, ctx) {
   const deltas = {}
   g.players.forEach(p => { deltas[p.seat] = 0 })
   let result
-  if (type === 'ryuukyoku') {
+  if (type === 'ryuukyoku' && ctx?.reason) {
+    result = { type, deltas, abortive:true, reason:ctx.reason }
+  } else if (type === 'ryuukyoku') {
     // 听牌方和未听牌方分别平分同一笔听牌费。
     const tenpai = {}
     g.players.forEach(p => { tenpai[p.seat] = M.isTenpai(p.hand, p.melds) })
@@ -266,7 +282,7 @@ function nextRound(g) {
     players: g.players.map(({ seat, nickname, score }) => ({ seat, nickname, score }))
   }
   const dealerContinues = r.type === 'ryuukyoku'
-    ? g.mode !== 2 && r.tenpai && r.tenpai[g.dealer]
+    ? r.abortive || (g.mode !== 2 && r.tenpai && r.tenpai[g.dealer])
     : r.winnerSeat === g.dealer
   const totalRounds = (g.mode === 3 ? 3 : 4) * (g.settings.rounds === 'south' ? 2 : 1)
   if (dealerContinues) {
@@ -308,7 +324,7 @@ function dealRound(g) {
     p.buildDone = false
     p.drawnId = null
   })
-  g.round.bakaze = Math.floor(g.round.kyoku / n)
+  g.round.bakaze = Math.floor(g.round.kyoku / (g.mode===3 ? 3 : 4))
   g.discardCount = 0
   g.lastDiscard = null
   g.callWindow = null
@@ -410,6 +426,16 @@ function resolveWindow(g) {
     }).filter(Boolean)
     if (!winners.length) return finishUnclaimed(g, w)
     const tile = w.discard.tile
+    const from=g.players[w.discard.seat]
+    if (w.kanMove) {
+      from.hand=from.hand.filter(t=>t.id!==tile.id)
+      from.drawnId=null
+    } else if (tile.riichi && g.mode!==2) {
+      // 宣言牌被荣和，立直未成立，不交本次供托。
+      from.riichi=from.doubleRiichi=from.ippatsu=tile.riichi=false
+      from.score+=1000
+      g.round.riichiSticks--
+    }
     log(g, { type: 'ron', seats: [winners[0].player.seat], tile: tile.t })
     settle(g, 'ron', winners, { fromSeat: w.discard.seat, tile: tile.t })
     return
@@ -426,6 +452,12 @@ function resolveWindow(g) {
 }
 
 function finishUnclaimed(g, w) {
+  if (w.abortReason) return settle(g,'ryuukyoku',[],{reason:w.abortReason})
+  if (w.kanMove) {
+    g.callWindow=null
+    g.phase='play'
+    return applyKan(g,g.players[w.discard.seat],w.kanMove,true)
+  }
   if (!w.chankan) return advanceTurn(g)
   g.callWindow = null
   drawRinshan(g, g.players.find(p => p.seat === w.discard.seat))
@@ -452,6 +484,7 @@ function drawRinshan(g, p) {
   g.kanCount++
   p.hand.push(tile)
   p.drawnId = tile.id
+  if (!p.riichi) p.tempFuriten=false
   p.rinshan = true
   g.players.forEach(q => { q.ippatsu = false })
   g.doraIndicators.push(g.deadWall[4 + 2 * g.kanCount].t)
@@ -461,50 +494,39 @@ function drawRinshan(g, p) {
 }
 
 // 暗杠、加杠与抢杠共用同一套校验和补牌流程。
-function applyKan(g, me, event) {
+function applyKan(g, me, event, confirmed=false) {
   const action = event.action
   if (g.phase !== 'play' || g.turn !== me.seat || !canKan(g) || me.drawnId == null) return '当前不能杠'
-  let kanMeld
-  if (action === 'ankan') {
-    const t = Number(event.tileType)
-    if (!concealedKans(g, me).includes(t)) return '当前不能暗杠这张牌'
-    const four = me.hand.filter(x => x.t === t)
-    if (four.length !== 4) return '没有这四张牌'
-    me.hand = me.hand.filter(x => x.t !== t)
-    kanMeld = { type: 'ankan', tiles: four, from: me.seat }
-    me.melds.push(kanMeld)
-  } else {
-    if (me.riichi) return '立直后不能补杠'
-    const idx = Number(event.meldIndex)
-    const m = me.melds[idx]
-    if (!m || m.type !== 'pon') return '没有可补杠的刻子'
-    const i = me.hand.findIndex(x => x.t === m.tiles[0].t)
-    if (i < 0) return '手里没有这张牌'
-    const tile = me.hand.splice(i, 1)[0]
-    m.tiles.push(tile)
-    m.type = 'kakan'
-    kanMeld = m
-  }
-  log(g, { type: 'kan', seat: me.seat, kind: action, tileType: kanMeld.tiles[0].t })
-  if (action === 'kakan') {
-    // 抢杠窗口：其他人只能荣和
-    g.players.forEach(p => { p.ippatsu = false })
-    const tile = kanMeld.tiles[3]
-    g.callWindow = { discard: { seat: me.seat, tile }, eligible: {}, passed: [], pendingRons: [], pendingCall: null, chankan: true }
-    g.players.forEach(p => {
-      if (p.seat === me.seat) return
-      if (ronCheck(g, p, tile, { chankan: true })) g.callWindow.eligible[p.seat] = { ron: true }
-    })
-    if (!Object.keys(g.callWindow.eligible).length) {
-      g.callWindow = null
-      drawRinshan(g, me)
-    } else {
-      g.phase = 'call'
-      resolveWindow(g)
+  const concealed=action==='ankan'
+  const meldIndex=Number(event.meldIndex)
+  const meld=me.melds[meldIndex]
+  if (!concealed && me.riichi) return '立直后不能补杠'
+  if (!concealed && meld?.type!=='pon') return '没有可补杠的刻子'
+  const t=concealed ? Number(event.tileType) : meld.tiles[0].t
+  if (concealed && !concealedKans(g,me).includes(t)) return '当前不能暗杠这张牌'
+  const tiles=me.hand.filter(x=>x.t===t)
+  if (tiles.length!==(concealed?4:1)) return '手牌不足'
+  const tile=tiles.find(x=>x.id===me.drawnId) || tiles[0]
+  if (!confirmed) {
+    const eligible={}
+    for (const p of g.players) {
+      if (p===me) continue
+      if (concealed && (p.melds.length || !M.isKokushi(M.countsOf(M.typesOf(p.hand).concat(t))))) continue
+      if (ronCheck(g,p,tile,{chankan:true})) eligible[p.seat]={ron:true}
     }
-  } else {
-    drawRinshan(g, me)
+    if (Object.keys(eligible).length) {
+      const kanMove=concealed ? {action,tileType:t} : {action,meldIndex}
+      g.callWindow={discard:{seat:me.seat,tile},eligible,passed:[],pendingRons:[],pendingCall:null,chankan:true,kanMove}
+      g.phase='call'
+      resolveWindow(g)
+      return null
+    }
   }
+  me.hand=me.hand.filter(x=>x.t!==t)
+  if (concealed) me.melds.push({type:'ankan',tiles,from:me.seat})
+  else { meld.tiles.push(tile); meld.type='kakan' }
+  log(g,{type:'kan',seat:me.seat,kind:action,tileType:t})
+  drawRinshan(g,me)
   return null
 }
 
@@ -520,7 +542,6 @@ function executeCall(g, pc) {
     })
     return got
   }
-  p.tempFuriten = false
   if (pc.type === 'chi') {
     const got = take(pc.data.ids)
     if (got.length !== 2) { advanceTurn(g); return }
@@ -572,6 +593,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   }
 
   if (wantRiichi && g.mode !== 2) {
+    if (g.wall.length<4) return '剩余不足四张，不能立直'
     if (me.melds.some(m => m.type !== 'ankan') || me.riichi || me.score < 1000) return '当前不能立直'
     if (!M.isTenpai(me.hand, me.melds)) return '打出后未听牌，不能立直'
     me.riichi = true
@@ -589,7 +611,6 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   me.rinshan = false
   if (!me.riichi) {
     me.ippatsu = false
-    me.tempFuriten = false
     const waits = M.waitsOf(M.typesOf(me.hand), me.melds.length)
     me.furiten = me.discards.some(d => waits.indexOf(d.t) >= 0)
   } else {
@@ -603,7 +624,8 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   log(g, { type: 'discard', seat: me.seat, tile: tile.t, riichi: !!tile.riichi })
 
   g.phase = 'call'
-  g.callWindow = { discard: g.lastDiscard, eligible: callOptions(g, g.lastDiscard), passed: [], pendingRons: [], pendingCall: null }
+  const abortReason=abortAfterDiscard(g)
+  g.callWindow = { discard: g.lastDiscard, abortReason, eligible: callOptions(g, g.lastDiscard, abortReason), passed: [], pendingRons: [], pendingCall: null }
   resolveWindow(g)
   return null
 }
@@ -690,7 +712,7 @@ function maybeAutoAct(g) {
       settle(g, 'ryuukyoku', [])
       return true
     }
-    const err = applyDiscard(g, p.seat, tileId, riichi)
+    const err = applyDiscard(g, p.seat, tileId, riichi && g.wall.length>=4)
     if (err) return false
     if (!p.isBot) log(g, { type: 'host', seat: p.seat, action: 'discard' })
     return true
@@ -736,7 +758,7 @@ function publicView(g, openid) {
     minHan: g.minHan,
     moveVersion: moveVersion(g),
     settings: { washizu: !!g.settings.washizu, fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime, buildTime:g.settings.buildTime },
-    lastDiscard: g.lastDiscard ? { seat: g.lastDiscard.seat, tile: g.lastDiscard.tile } : null,
+    lastDiscard: g.lastDiscard ? { seat: g.lastDiscard.seat, tile: {t:g.lastDiscard.tile.t,red:!!g.lastDiscard.tile.red} } : null,
     meSeat: me ? me.seat : null,
     buildDeadline: g.buildDeadline || 0,
     autoDeadline: g.autoSig === autoSig(g) ? g.autoDeadline || 0 : 0,
@@ -783,7 +805,8 @@ function publicView(g, openid) {
     mine.melds = me.melds.map(m => ({ type: m.type, tiles: m.tiles.map(t => ({ t: t.t, red: !!t.red })), from: m.from }))
     mine.jikaze = jikazeOf(g, me.seat)
     const myTurn = g.phase === 'play' && g.turn === me.seat
-    mine.canRiichi = g.mode !== 2 && myTurn && me.melds.every(m => m.type === 'ankan') && !me.riichi && me.score >= 1000 &&
+    mine.canAbortNine = canAbortNine(g,me)
+    mine.canRiichi = g.mode !== 2 && g.wall.length>=4 && myTurn && me.melds.every(m => m.type === 'ankan') && !me.riichi && me.score >= 1000 &&
       me.hand.some(tile => M.isTenpai(me.hand.filter(x => x.id !== tile.id), me.melds))
     mine.furitenReason=furitenReason(me)
     mine.noWin=me.noWin || ''
@@ -800,7 +823,7 @@ function publicView(g, openid) {
       // 需要表态的座位（供 UI 显示“等待其他玩家”）
       view.callWaiting = g.players.filter(p => p.seat !== w.discard.seat && w.eligible[p.seat] &&
         w.passed.indexOf(p.seat) < 0 && w.pendingRons.indexOf(p.seat) < 0 && !(w.pendingCall && w.pendingCall.seat === p.seat)).map(p => p.seat)
-      view.callDiscard = w.discard
+      view.callDiscard = {seat:w.discard.seat,tile:{t:w.discard.tile.t,red:!!w.discard.tile.red}}
       view.chankan = !!w.chankan
     } else {
       mine.options = null
@@ -1044,6 +1067,13 @@ async function main(event,retries=3) {
       me.hosting = false
       await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
+    }
+
+    if (action==='kyuushu') {
+      if (!canAbortNine(g,me)) return fail('仅首巡未鸣牌且有九种以上幺九牌时可流局')
+      settle(g,'ryuukyoku',[],{reason:'九种九牌'})
+      await saveGame(g)
+      return ok(publicView(g,OPENID))
     }
 
     // ---------- 自摸 ----------

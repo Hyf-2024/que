@@ -1,6 +1,6 @@
 // 短音直接合成，首次触摸后启用。设备不支持时保留视觉反馈。
 const key = 'que_table_v1'
-const prefs = { sound: true, buzz: true, sort: true, theme: 0 }
+const prefs = { sound: true, buzz: true, motion: !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches, sort: true, theme: 0 }
 try { Object.assign(prefs, wx.getStorageSync(key) || {}) } catch (_) {}
 let audio = null
 const sounds = {}
@@ -16,7 +16,7 @@ function unlock() {
       if (wx.createWebAudioContext) audio = wx.createWebAudioContext()
       else if (typeof AudioContext !== 'undefined') audio = new AudioContext()
     }
-    if (audio && audio.state === 'suspended') audio.resume()
+    if (audio && audio.state === 'suspended') audio.resume()?.catch(()=>{})
   } catch (_) {}
 }
 function cue(name, buzz = false) {
@@ -27,7 +27,8 @@ function cue(name, buzz = false) {
   try {
     if (!sounds[name]) {
       const notes = { draw:[690], drop:[490], call:[580,870], riichi:[440,660,880],
-        win:[523,659,784,1046], tick:[920], end:[490,330] }[name] || [440]
+        chi:[587,784], pon:[392,523], kan:[330,494,659],
+        ron:[392,523,659,784], tsumo:[523,659,784,1046], tick:[920], end:[490,330] }[name] || [440]
       const hit = name === 'draw' || name === 'drop'
       const rate = audio.sampleRate || 44100
       const length = Math.floor(rate * (hit ? .075 : .11))

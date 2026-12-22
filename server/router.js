@@ -84,7 +84,9 @@ function snapshot(rows,stats){
     const start=Date.now()
     try {
       const results=stmts.length===1?[await stmts[0].run()]:await DB.batch(stmts)
-      return results.every(r=>r.meta.changes===1)
+      const changed=results.every(r=>r.meta.changes===1)
+      if(changed && DB.notify)for(const id of dirty)DB.notify(id)
+      return changed
     } catch(e) {
       if(String(e.message).includes('UNIQUE constraint'))return false
       throw e
@@ -94,6 +96,10 @@ function snapshot(rows,stats){
 }
 const json=o=>Response.json(o,{headers:{'Cache-Control':'no-store'}})
 const fail=msg=>json({code:1,msg})
+async function seatIdentity(key) {
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key))
+  return 'p'+Array.from(new Uint8Array(hash).slice(0,16),b=>b.toString(16).padStart(2,'0')).join('')
+}
 async function rpc(req,DB,kind){
   const start=Date.now()
   if(req.method!=='POST'||!req.headers.get('content-type')?.startsWith('application/json'))return fail('无效请求')
@@ -101,8 +107,7 @@ async function rpc(req,DB,kind){
   if(origin && new URL(origin).host!==new URL(req.url).host)return fail('请从游戏页面进入')
   const key=req.headers.get('x-seat')
   if(!/^[a-f0-9]{64}$/.test(key||''))return fail('请刷新页面')
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key))
-  const openid='p'+Array.from(new Uint8Array(hash).slice(0,16),b=>b.toString(16).padStart(2,'0')).join('')
+  const openid=await seatIdentity(key)
   if(+req.headers.get('content-length')>8192)return fail('请求过长')
   const raw=await req.text()
   if(raw.length>8192)return fail('请求过长')
@@ -149,12 +154,113 @@ async function rpc(req,DB,kind){
   }
   return fail('房间有新操作，请重试')
 }
+// 长连接只下发已按座位过滤的快照。每次发送前重新确认成员，不接受长连接写牌局。
+function subscribe(DB,auth,emit,finish){
+  const {kind,roomId,key}=auth||{}
+  let stopped=false,timer,revision=-1,heartbeat=0,reading=false,again=false,openid
+  function stop(){
+    if(stopped)return
+    stopped=true
+    clearTimeout(timer)
+    DB.unwatch?.(roomId,check)
+    finish()
+  }
+  async function check(){
+    if(stopped)return
+    if(reading){again=true;return}
+    reading=true
+    clearTimeout(timer)
+    try{
+      if(!openid){
+        if(!['room','game'].includes(kind)||typeof roomId!=='string'||typeof key!=='string'||!/^[a-f0-9]{32}$/.test(roomId)||!/^[a-f0-9]{64}$/.test(key))return stop()
+        openid=await seatIdentity(key)
+        DB.watch?.(roomId,check)
+      }
+      const row=await DB.prepare('SELECT revision FROM tables_live WHERE id=?').bind(roomId).first()
+      if(!row || stopped)return stop()
+      if(row.revision!==revision){
+        const req=new Request('https://game.internal/api/'+kind,{method:'POST',headers:{'content-type':'application/json','x-seat':key},
+          body:JSON.stringify({action:'get',roomId,active:true})})
+        const reply=await (await rpc(req,DB,kind)).json()
+        const table=kind==='room'?reply.data:reply.room
+        if(stopped || reply.code!==0 || !table?.players.some(p=>p.openid===openid))return stop()
+        revision=row.revision
+        emit(JSON.stringify(reply))
+        heartbeat=Date.now()
+        if(table.status==='ended'||kind==='room'&&table.status==='playing')return stop()
+      }else if(Date.now()-heartbeat>=5000){
+        emit('{"ping":true}')
+        heartbeat=Date.now()
+      }
+    }catch(_){stop()}
+    finally{
+      reading=false
+      if(!stopped)timer=setTimeout(check,again?0:DB.watch?5000:kind==='game'?350:500)
+      again=false
+    }
+  }
+  check()
+  return stop
+}
+
+function bindSocket(socket, DB){
+  let stop,closed=false
+  const end=()=>{
+    if(closed)return
+    closed=true
+    clearTimeout(expiry)
+    stop?.()
+    try{socket.close(1000,'reconnect')}catch(_){}
+  }
+  let expiry=setTimeout(end,5000)
+  socket.addEventListener('message',e=>{
+    if(stop||typeof e.data!=='string'||e.data.length>300)return end()
+    try{
+      clearTimeout(expiry)
+      expiry=setTimeout(end,120000)
+      stop=subscribe(DB,JSON.parse(e.data),data=>socket.send(data),end)
+    }catch(_){end()}
+  })
+  socket.addEventListener('close',end)
+  socket.addEventListener('error',end)
+}
+async function live(req, env){
+  const origin=req.headers.get('origin')
+  if(!origin || new URL(origin).host!==new URL(req.url).host)return new Response('Forbidden',{status:403})
+  if(req.headers.get('upgrade')?.toLowerCase()==='websocket'){
+    if(env.socket){bindSocket(env.socket,env.DB);return new Response(null,{status:204})}
+    const [client,server]=Object.values(new WebSocketPair())
+    server.accept()
+    bindSocket(server,env.DB)
+    return new Response(null,{status:101,webSocket:client})
+  }
+  if(req.method!=='POST'||!req.headers.get('content-type')?.startsWith('application/json')||
+     +req.headers.get('content-length')>300)return new Response('Bad request',{status:400})
+  const {kind,roomId}=await req.json()
+  const key=req.headers.get('x-seat')
+  let stop
+  const enc=new TextEncoder()
+  const stream=new ReadableStream({
+    start(ctrl){
+      const expiry=setTimeout(()=>stop?.(),25000)
+      stop=subscribe(env.DB,{kind,roomId,key},data=>ctrl.enqueue(enc.encode(data+'\n')),()=>{
+        clearTimeout(expiry)
+        try{ctrl.close()}catch(_){}
+      })
+      req.signal?.addEventListener('abort',stop,{once:true})
+    },
+    cancel(){stop?.()}
+  })
+  return new Response(stream,{headers:{'Content-Type':'application/x-ndjson','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'}})
+}
+
 const headers={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-cache',
  'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'"}
 export default {
  async fetch(request,env){
    try{
      const path=new URL(request.url).pathname
+     if(path==='/api/live')return await live(request,env)
      if(path==='/api/game'||path==='/api/room')return await rpc(request,env.DB,path.slice(5))
      if(path==='/'||path==='/index.html')return new Response(html,{headers:{...headers,'Content-Type':'text/html; charset=utf-8'}})
      if(path==='/play.js')return new Response(bundle,{headers:{...headers,'Content-Type':'text/javascript; charset=utf-8'}})

@@ -1,6 +1,7 @@
 {
   "private": true,
   "type": "module",
+  "devDependencies": {"ws": "^8.18.3"},
   "scripts": {
     "build": "node build.mjs",
     "start": "node build.mjs && node local.mjs",

@@ -103,8 +103,25 @@ for(const [key,event] of Object.entries({TouchStart:'pointerdown',TouchMove:'poi
    events[key]?.({changedTouches:[{clientX:(turns?b:a)*width,clientY:(turns?1-a:b)*height}]})
  })
 }
-document.addEventListener('visibilitychange',()=>events[document.hidden?'Hide':'Show']?.())
-addEventListener('pageshow',e=>{if(e.persisted)events.Show?.()})
+let suspended=false
+function suspend(){
+ if(suspended)return
+ suspended=true
+ pressed=null
+ events.Hide?.()
+}
+function resume(){
+ if(document.hidden)return
+ suspended=false
+ events.Show?.()
+}
+document.addEventListener('visibilitychange',()=>document.hidden?suspend():resume())
+addEventListener('pagehide',suspend)
+addEventListener('pageshow',e=>{if(e.persisted)resume()})
+addEventListener('offline',()=>events.NetworkLost?.())
+addEventListener('online',resume)
+navigator.connection?.addEventListener?.('change',()=>{if(navigator.onLine!==false)resume()})
+wx.onNetworkLost=fn=>events.NetworkLost=fn
 board.addEventListener('contextmenu',e=>e.preventDefault())
 const profile=require('./utils/game-cloud')
 const nickname=$('nick')

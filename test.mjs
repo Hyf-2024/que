@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import {local} from './db-local.mjs'
 import app from './dist/server/index.js'
+const {readFileSync:readSource}=await import('node:fs')
+const {runInNewContext}=await import('node:vm')
+const audio={exports:{}},heard=[]
+class AudioContext {
+  createBuffer(_,n){return {getChannelData:()=>new Float32Array(n)}}
+  createBufferSource(){return {connect(){},start(){heard.push(this.buffer)}}}
+}
+runInNewContext(readSource('client/utils/feedback.js','utf8'),{
+  module:audio,AudioContext,matchMedia:()=>({matches:true}),wx:{getStorageSync(){},setStorageSync(){}}
+})
+const feedback=audio.exports
+assert.equal(feedback.prefs.motion,false)
+feedback.unlock()
+for(const name of ['draw','drop','chi','pon','kan','riichi','ron','tsumo'])feedback.cue(name)
+assert.equal(new Set(heard).size,8)
+feedback.toggle('sound')
+feedback.cue('draw')
+assert.equal(heard.length,8)
+console.log('Sound controls and reduced motion PASS')
 const DB=local()
 const call=async(i,path,action,args={},bad=false)=>{
  const r=await app.fetch(new Request('https://game.test/api/'+path,{method:'POST',headers:{'x-seat':String(i).padStart(64,'0'),'content-type':'application/json'},body:JSON.stringify({action,...args})}),{DB})
@@ -50,6 +69,16 @@ for(const [n,washizu,thinkTime] of [[2,false,20],[2,false,10],[3,false,30],[4,fa
    x.game.buildDeadline=Date.now()-100
    DB.sql.prepare('UPDATE tables_live SET payload=? WHERE id=?').run(JSON.stringify(x),roomId)
    assert.equal((await game(1,'get',ref)).phase,'play')
+   const stage=JSON.parse(DB.sql.prepare('SELECT payload FROM tables_live WHERE id=?').get(roomId).payload)
+   const end=structuredClone(stage)
+   Object.assign(end.game,{phase:'end',result:{type:'ryuukyoku'}})
+   end.game.round.kyoku=1
+   const write=payload=>DB.sql.prepare('UPDATE tables_live SET payload=? WHERE id=?').run(JSON.stringify(payload),roomId)
+   write(end)
+   const next=await game(1,'next',{roomId,expectedVersion:end.game.version})
+   assert.equal(next.round.kyoku,2)
+   assert.equal(next.round.bakaze,0)
+   write(stage)
  }
  const first=await game(1,'get',ref)
  assert.equal(first.settings.thinkTime,thinkTime)
@@ -133,6 +162,8 @@ console.log('Seat permissions, last seat, cleanup and time choices PASS')
  console.log('Individual difficulty, permissions, stale seats and game lock PASS')
 }
 
+const {rules}=await import('./server/game/rules.test.mjs')
+await rules(room,game,DB,app)
 const {botCases}=await import('./server/game/bot.test.mjs')
 await botCases(room,game,DB.sql)
 
