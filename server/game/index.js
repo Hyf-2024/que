@@ -45,6 +45,7 @@ function newPlayer(p, seat, score) {
     seat,
     openid: p.openid,
     isBot: p.isBot === true,
+    difficulty: p.isBot ? p.difficulty || 'normal' : undefined,
     nickname: p.nickname || '雀士',
     score,
     hand: [],
@@ -756,6 +757,7 @@ function publicView(g, openid) {
       riichi: p.riichi,
       buildDone: p.buildDone,
       isBot: !!p.isBot,
+      difficulty: p.isBot ? p.difficulty || 'normal' : undefined,
       hosting: !!p.hosting,
       furiten: p.furiten || p.tempFuriten
     }))
@@ -854,7 +856,8 @@ async function saveGame(g, human = true, orderOnly = false) {
 
 function buildAutomatically(g, p) {
   const search = require('./suggest').search(g, Object.assign({},p,{jikaze: jikazeOf(g,p.seat)}))
-  search.advance(45,40)
+  const limit = !p.isBot ? 40 : p.difficulty==='easy' ? 6 : p.difficulty==='hard' ? 96 : 40
+  search.advance(45,limit)
   const hand = search.results()[0]?.hand || M.pickTenpai(p.pool)
   if (!hand) return false
   p.hand = hand

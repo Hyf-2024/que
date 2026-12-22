@@ -1,5 +1,33 @@
 import assert from 'node:assert/strict'
 
+import {readFileSync} from 'node:fs'
+import vm from 'node:vm'
+
+function compareShanten() {
+  const load=(name,require)=>{
+    const module={exports:{}}
+    const source=readFileSync('server/game/'+name+'.js','utf8')
+    vm.runInNewContext(source,{module,require})
+    return module.exports
+  }
+  const M=load('mahjong')
+  const {makeShanten}=load('bot',()=>M)
+  const fast=makeShanten()
+  let seed=73561
+  const rnd=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
+  const check=(types,count)=>assert.equal(fast(types,count),M.shantenOf(types,count),types.join(','))
+  check([0,8,9,17,18,26,27,28,29,30,31,32,33,33],0)
+  check([0,0,1,1,2,2,3,3,4,4,5,5,6,6],0)
+  check([0,0,0,0,1,2,3,4,5,6,7,7,8],0)
+  for(let i=0;i<1000;i++){
+    const open=i%5, n=13-3*open+(i%2)
+    const wall=M.buildWall(i%3===0?3:4,true,rnd)
+    check(M.typesOf(wall.slice(0,n)),open)
+  }
+  console.log('Shanten comparison PASS (1003 hands)')
+}
+compareShanten()
+
 // 直接通过对局接口出牌，固定牌例只写入内存测试库。所有牌都从同一副 136 张牌分配。
 export async function botCases(room,game,sql) {
   const {roomId}=await room(1,'create',{mode:4,settings:{thinkTime:40}})
@@ -18,7 +46,7 @@ export async function botCases(room,game,sql) {
   const kan=[31,31,31,11,12,13,20,21,22,5,6,15,28]
   const ron=[1,2,9,10,11,12,13,14,18,19,20,29,29]
   const added=[11,12,13,20,21,22,5,6,15,15,3]
-  const fixed=({hand,offer,other=filler,last=filler,pon,settings={},minHan=0,threat=false,river=[],kanCount=0})=>{
+  const fixed=({hand,offer,other=filler,last=filler,pon,settings={},minHan=0,threat=false,river=[],kanCount=0,difficulty="normal"})=>{
     const data=structuredClone(seed),g=data.game
     const wall=Array.from({length:136},(_,id)=>({id,t:Math.floor(id/4),red:false}))
     function take(t){
@@ -32,6 +60,7 @@ export async function botCases(room,game,sql) {
     const [a,b,c,d]=g.players
     a.hand=filler.map(take)
     if(!turn) a.hand.push(take(offer))
+    b.difficulty=difficulty
     b.hand=hand.map(take)
     if(pon!=null)b.melds=[{type:'pon',from:0,tiles:[pon,pon,pon].map(take)}]
     c.hand=other.map(take)
@@ -107,8 +136,13 @@ export async function botCases(room,game,sql) {
   v=await offer({offer:3,hand:chi,last:[3,3,...tail.slice(0,-1),28]})
   assert.equal(v.players[3].melds[0]?.type,'pon')
   assert.equal(v.players[1].melds.length,0)
-  fixed({hand:[0,2,4,6,8,10,12,14,16,18,20,24,28,30],threat:true,river:[4]})
-  v=await step()
-  assert.equal(v.players[1].discards[0].t,4)
+  for(const difficulty of ['easy','normal','hard']){
+    fixed({hand:[0,2,4,6,8,10,12,14,16,18,20,24,28,30],threat:true,river:[4],difficulty})
+    v=await step()
+    assert.equal(v.players[1].difficulty,difficulty)
+    const discarded=v.players[1].discards[0].t
+    if(difficulty==='easy')assert.notEqual(discarded,4)
+    else assert.equal(discarded,4)
+  }
   console.log('Bot calls, priority, chankan, yaku and defense PASS')
 }

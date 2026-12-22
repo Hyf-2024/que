@@ -18,8 +18,30 @@ function message(title){
  el.textContent=title;el.hidden=false
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,2600)
 }
-function promptBox(title,body,actions,url){
+function botMenu({title,levels,current,seventeen,choose,remove}){
+ const notes=seventeen
+   ? ['快速组牌，按顺序出牌','比较听牌方案，避开自己的待牌','搜索更多组合，参考牌河防守']
+   : ['以手牌形状为主，较少防守','兼顾进攻、宝牌与立直防守','比较有效进张，估算放铳风险']
+ const choices=Object.entries(levels)
+ const actions=choices.map(([key,label])=>[label,()=>choose(key)])
+ actions.push(['取消'])
+ if(current)actions.push(['移除人机',remove])
+ promptBox(title,'',actions,null,true)
+ const buttons=$('opts').children
+ choices.forEach(([key],i)=>{
+   const b=buttons[i]
+   b.dataset.level=key
+   b.setAttribute('aria-pressed',String(key===current))
+   const note=document.createElement('span')
+   note.textContent=notes[i]
+   b.append(note)
+ })
+ if(current)buttons[4].className='remove'
+ buttons[current?choices.findIndex(([key])=>key===current):1]?.focus()
+}
+function promptBox(title,body,actions,url,bot=false){
  if(modal.open)modal.close()
+ modal.classList.toggle('bot-menu',bot)
  modal.querySelector('h2').textContent=title
  modal.querySelector('p').textContent=body
  const input=modal.querySelector('input')
@@ -28,11 +50,11 @@ function promptBox(title,body,actions,url){
  for(const [i,[label,fn]] of actions.entries()){
    const button=document.createElement('button')
    button.textContent=label
-   if(i===actions.length-1)button.className='primary'
+   if(!bot && i===actions.length-1)button.className='primary'
    button.onclick=()=>{modal.close();fn?.()}
    $('opts').append(button)
  }
- modal.oncancel=()=>{actions[0][1]?.()}
+ modal.oncancel=()=>{if(!bot)actions[0][1]?.()}
  modal.showModal()
  if(url){input.focus();input.select();input.onclick=()=>input.select()}
 }
@@ -55,6 +77,7 @@ const wx={
  getStorageSync(k){try{return JSON.parse(localStorage.getItem(k))??mem[k]}catch{return mem[k]}},
  removeStorageSync(k){delete mem[k];try{localStorage.removeItem(k)}catch{}},
  showToast:o=>message(o.title),vibrateShort:()=>navigator.vibrate?.(15),
+ botMenu,
  showRule:(title,content)=>promptBox(title,content,[['知道了']]),
  showModal:o=>promptBox(o.title,o.content,[[o.cancelText||'取消',()=>o.success({confirm:false})],[o.confirmText||'确定',()=>o.success({confirm:true})]]),
  showActionSheet:o=>promptBox('管理座位','',[['取消'],...o.itemList.map((x,i)=>[x,()=>o.success({tapIndex:i})])]),
@@ -109,7 +132,7 @@ function updateHome(){
  $('back').textContent='回到上桌 · '+(previous?.roomNo||'')
 }
 updateHome()
-$('help').onclick=()=>promptBox('怎么玩','创建好友房后，点「邀请好友」复制链接。好友入座并准备后，由房主开局。两人选十七步，三人选三人桌，四人可选普通日麻或瓦西子。横拖理牌，上滑或连点两次出牌。请使用原浏览器返回牌桌。',[['知道了']])
+$('help').onclick=()=>promptBox('怎么玩','创建好友房后，点空座给每个人机选难度，也可以点「邀请好友」复制链接。开局前点人机可改难度或移除。好友入座并准备后，由房主开局。两人选十七步，三人选三人桌，四人可选普通日麻或瓦西子。横拖理牌，上滑或连点两次出牌。请使用原浏览器返回牌桌。',[['知道了']])
 function paint(){
  const c=$('tiles').getContext('2d'),{drawFace}=require('./utils/faces')
  c.scale(2.1,2.1)

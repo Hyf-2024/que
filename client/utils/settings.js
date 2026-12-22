@@ -1,5 +1,9 @@
 // 每局设置：选项与默认值，前端与云函数保持一致
 
+const BOT_LEVELS = {easy:'简单',normal:'普通',hard:'困难'}
+const validLevel = value => typeof value === 'string' && Object.hasOwn(BOT_LEVELS,value)
+const botLabel = value => validLevel(value) ? BOT_LEVELS[value] : BOT_LEVELS.normal
+
 const THINK_TIMES = [3, 5, 10, 20, 30, 40, 60]
 const OPTIONS = {
   rounds: {
@@ -142,6 +146,7 @@ function settingsLabels(settings, mode) {
 }
 
 module.exports = {
+  BOT_LEVELS, validLevel, botLabel,
   OPTIONS,
   DEFAULT_SETTINGS,
   DEFAULT_SETTINGS_2P,

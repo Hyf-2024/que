@@ -105,6 +105,34 @@ for(const value of [3,5,10,20,30,40,60,0,999]){
 }
 console.log('Seat permissions, last seat, cleanup and time choices PASS')
 
+{
+ const {roomId}=await room(1,'create',{mode:4})
+ const ref={roomId}
+ await room(2,'join',ref)
+ await room(1,'addBot',{roomId,seat:2,difficulty:'extreme'},true)
+ await room(1,'addBot',{roomId,seat:2,difficulty:'hard'})
+ const r=await room(1,'addBot',{roomId,seat:3})
+ const target=r.players[2].openid
+ assert.equal(r.players[3].difficulty,'normal')
+ await room(2,'setBotLevel',{roomId,target,difficulty:'easy'},true)
+ await room(1,'setBotLevel',{roomId,target:r.players[1].openid,difficulty:'hard'},true)
+ for(const difficulty of ['extreme','__proto__',null,42])await room(1,'setBotLevel',{roomId,target,difficulty},true)
+ await room(1,'setBotLevel',{roomId,target,difficulty:'easy'})
+ const seen=await room(2,'get',ref)
+ assert.deepEqual(seen.players.slice(2).map(p=>p.difficulty),['easy','normal'])
+ assert.ok(seen.players[2].ready && seen.players[2].openid===target)
+ await room(1,'removePlayer',{roomId,target})
+ await room(1,'addBot',{roomId,seat:2,difficulty:'hard'})
+ await room(1,'setBotLevel',{roomId,target,difficulty:'easy'},true)
+ await room(2,'ready',{roomId,ready:true})
+ await room(1,'start',ref)
+ await room(1,'setBotLevel',{roomId,target:r.players[3].openid,difficulty:'hard'},true)
+ const view=await game(2,'init',ref)
+ assert.deepEqual(view.players.slice(2).map(p=>p.difficulty),['hard','normal'])
+ assert.ok(!view.players[0].difficulty && !view.players[1].difficulty)
+ console.log('Individual difficulty, permissions, stale seats and game lock PASS')
+}
+
 const {botCases}=await import('./server/game/bot.test.mjs')
 await botCases(room,game,DB.sql)
 
@@ -132,7 +160,8 @@ try {
    now=clock()
    const {roomId}=await room(1,'create',{mode,settings:{washizu,thinkTime:60}})
    const ref={roomId}
-   for(let seat=mode-1;seat>0;seat--)await room(1,'addBot',{roomId,seat})
+   const levels=mode===2?['hard']:['easy','hard','normal'].slice(0,mode-1)
+   for(let seat=mode-1;seat>0;seat--)await room(1,'addBot',{roomId,seat,difficulty:levels[seat-1]})
    await room(1,'addBot',{roomId,seat:1},true)
    const ready=await room(1,'get',ref)
    assert.ok(ready.players.slice(1).every(p=>p.isBot&&p.ready))
@@ -140,6 +169,7 @@ try {
    await room(1,'start',ref)
    await room(1,'addBot',{roomId,seat:1},true)
    let v=await game(1,'init',ref)
+   assert.deepEqual(v.players.slice(1).map(p=>p.difficulty),levels)
    if(mode===2){
      assert.ok(v.players[1].buildDone && !v.players[1].pool)
      const {default:vm}=await import('node:vm')

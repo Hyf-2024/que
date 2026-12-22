@@ -51,6 +51,16 @@ dialog p{white-space:pre-line;line-height:1.65;color:#c1d7cb}
 dialog input{width:100%;margin-bottom:14px}
 #opts{display:flex;gap:10px;flex-wrap:wrap}
 #opts button{flex:1;white-space:nowrap}
+dialog.bot-menu{width:min(94vw,420px);padding:18px}
+.bot-menu p{display:none}
+.bot-menu h2{font-size:19px;margin-bottom:14px}
+.bot-menu #opts{gap:8px}
+.bot-menu #opts [data-level]{flex:0 0 100%;display:flex;align-items:center;gap:13px;text-align:left;min-height:50px;white-space:normal}
+.bot-menu #opts span{font-size:14px;font-weight:400;color:#cae5dc;flex:1}
+.bot-menu #opts [aria-pressed=true]{border-color:#f6cc78;color:#f6cc78;background:#234941}
+.bot-menu #opts [aria-pressed=true]::after{content:"✓"}
+.bot-menu #opts .remove{background:transparent;color:#ffb7a5;border-color:#985f56}
+@media(max-height:360px){dialog.bot-menu{padding:12px}.bot-menu h2{margin-bottom:8px}.bot-menu #opts [data-level]{min-height:44px}}
 @media(max-aspect-ratio:1/1){
  #scene{grid-template-columns:1fr;gap:26px;padding: max(40px,env(safe-area-inset-top)) 0 max(40px,env(safe-area-inset-bottom));width:min(86vw,420px)}
  #tiles{width:min(86%,35vh)}

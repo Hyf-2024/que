@@ -13,7 +13,7 @@ async function ensureCollection() {
 const ROUNDS = ['east', 'south']
 const POINTS = [20000, 25000, 30000]
 const UMA = ['5-10', '10-20', '10-30']
-const { normalizeThinkTime } = require('./settings')
+const { normalizeThinkTime, validLevel } = require('./settings')
 const MIN_HAN = [0, 1, 2, 3, 4]
 // 双人十七步：番缚可调到满贯及以上（满贯按 5 番计，役满为 13）
 const MIN_HAN_2P = [0, 1, 2, 3, 4, 5, 6, 8, 11, 13]
@@ -158,13 +158,15 @@ async function addBot(event, openid) {
   const room = await findRoom(event)
   if (!room || room.status !== 'waiting' || room.ownerOpenid !== openid)
     return fail('仅等待中的房主可添加人机')
+  const difficulty = event.difficulty === undefined ? 'normal' : event.difficulty
+  if (!validLevel(difficulty)) return fail('请选择有效的人机难度')
   const seat = event.seat
   if (!Number.isInteger(seat) || seat < 0 || seat >= room.mode) return fail('座位无效')
   if (room.players.some(p => p.seat === seat)) return fail('座位已被占用')
   const names = ['青竹','白梅','松风','流云']
   const name = names.find(n => !room.players.some(p => p.nickname === '人机·' + n))
   const now = Date.now()
-  const bot = {openid:'bot:'+newId(), seat, isBot:true, ready:true, nickname:'人机·'+name, avatar:'', joinedAt:now}
+  const bot = {openid:'bot:'+newId(), seat, isBot:true, difficulty, ready:true, nickname:'人机·'+name, avatar:'', joinedAt:now}
   const players = room.players.concat(bot).sort((a,b) => a.seat-b.seat)
   await commitRoom(room, {data:{players, updatedAt:now}})
   return ok(publicRoom(await findRoom(event)))
@@ -307,7 +309,12 @@ async function manage(event,openid) {
   const target=r.players.find(p=>p.openid===event.target && p.openid!==openid)
   if (!target) return fail('该玩家已不在房间')
   const now=Date.now()
-  if(event.action==='removePlayer') {
+  if (event.action==='setBotLevel') {
+    if (!target.isBot || !validLevel(event.difficulty)) return fail('人机或难度无效')
+    if (target.difficulty===event.difficulty) return ok(publicRoom(r))
+    const players=r.players.map(p=>p===target ? {...p,difficulty:event.difficulty} : p)
+    await commitRoom(r,{data:{players,updatedAt:now}})
+  } else if(event.action==='removePlayer') {
     const players=r.players.filter(p=>p!==target)
     await commitRoom(r,{data:{players,updatedAt:now}})
   } else {
@@ -517,6 +524,7 @@ async function main(event) {
         return await cancelDissolve(event, OPENID)
       case 'addBot':
         return await addBot(event, OPENID)
+      case 'setBotLevel':
       case 'removePlayer':
       case 'nudge':
         return await manage(event,OPENID)
