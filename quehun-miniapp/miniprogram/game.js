@@ -5,6 +5,8 @@ const { OPTIONS, defaultsFor, MODE_LABEL, settingsLabels, minHanLabel, labelOf }
 const { YAKU, hanText } = require('./utils/yaku')
 const M = require('./utils/mahjong')
 const Table = require('./utils/table')
+const Controls = require('./utils/controls')
+const Suggest = require('./utils/suggest')
 const { prefs, cue, toggle, unlock } = require('./utils/feedback')
 const { drawFace } = require('./utils/faces')
 const { groups, scores } = require('./utils/examples')
@@ -18,8 +20,18 @@ canvas.width = Math.floor(sys.windowWidth * dpr)
 canvas.height = Math.floor(sys.windowHeight * dpr)
 ctx.scale(dpr, dpr)
 
-const GW = sys.windowWidth
-const GH = sys.windowHeight
+let capsule
+try { capsule=wx.getMenuButtonBoundingClientRect && wx.getMenuButtonBoundingClientRect() } catch (_) {}
+const view=Controls.viewport(sys,capsule)
+const GW=view.width, GH=view.height
+ctx.fillStyle='#07161d'
+ctx.fillRect(0,0,sys.windowWidth,sys.windowHeight)
+ctx.translate(view.left,view.top)
+ctx.scale(view.scale,view.scale)
+function touchPoint(e) {
+  const t=e.changedTouches && e.changedTouches[0]
+  if(t) return {clientX:(t.clientX-view.left)/view.scale,clientY:(t.clientY-view.top)/view.scale}
+}
 const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16)
 
 const C = {
@@ -51,8 +63,35 @@ let inputState = null
 let busy = false
 let statusText = '正在连接云开发…'
 
-let createMode = 4
-let createSettings = defaultsFor(4)
+function readLocal(key) { try { return wx.getStorageSync(key) } catch (_) {} }
+function remember(key,value) { try { wx.setStorageSync(key,value) } catch (_) {} }
+function loadSettings(mode) {
+  const settings=Object.assign(defaultsFor(mode==='washizu'?4:mode),readLocal('que_settings_'+mode)||{})
+  settings.washizu=mode==='washizu'
+  return settings
+}
+function modeName(r) {
+  return r.washizu || (r.settings && r.settings.washizu) ? '瓦西子麻将' : MODE_LABEL[r.mode]
+}
+function moveStamp(g) { return g && (g.moveVersion==null ? g.version : g.moveVersion) }
+const savedMode=readLocal('que_mode')
+let createMode=[2,3,4,'washizu'].includes(savedMode)?savedMode:4
+let createSettings=loadSettings(createMode)
+let previousNudge=0, lastAuto='', reconnecting=false, pollEpoch=0
+let flags={win:false,skip:false,cut:false,safe:false}
+function autoPlay() {
+  if(!visible || busy || !gamePollAlive || !gameState || reconnecting || wx.previewOnly===true) return
+  const g=gameState, action=Controls.automatic(g,meOf(g),flags)
+  if(!action || !g.autoDeadline || Controls.clock()>=g.autoDeadline) return
+  const key=[session,moveStamp(g),action.action].join('/')
+  if(lastAuto===key) return
+  lastAuto=key
+  gameAction({...action,assisted:true})
+}
+function signalAway() {
+  if(room && state.openid && room.status!=='ended' && !state.localMode)
+    callRoom({action:'get',roomId:room.roomId,active:false},true).catch(()=>{})
+}
 
 let room = null
 let roomError = ''
@@ -78,8 +117,18 @@ function goHome(reason) {
 }
 function acceptRoom(data) {
   if (!room || !data || data.roomId !== room.roomId || (data.version || 0) < (room.version || 0)) return
+  const prior=room
   room = data
   dirty=true
+  if(data.status==='waiting' && prior.players.some(p=>p.openid===state.openid) && !data.players.some(p=>p.openid===state.openid))
+    return goHome('你已离开等待室')
+  if(data.nudge && data.nudge.at>previousNudge && data.nudge.target===state.openid && Controls.clock()-data.nudge.at<10000) {
+    previousNudge=data.nudge.at
+    cue('call',true)
+    wx.showToast({title:'房主提醒你准备',icon:'none'})
+  }
+  if(prior.dissolveVote && prior.dissolveVote.status==='open' && data.dissolveVote && ['expired','rejected'].includes(data.dissolveVote.status))
+    wx.showToast({title:data.dissolveVote.status==='expired'?'投票超时，继续对局':'投票未通过',icon:'none'})
   if (data.status === 'ended') {
     if (data.endedReason !== 'finished') goHome(data.endedReason === 'idle' ? '10 分钟无人操作，房间已解散' : '房间已解散')
     else clearLastRoom()
@@ -143,7 +192,7 @@ function observeTable(before, g) {
     selectedTileId = null
     reviewPage = 0
   }
-  if (before && before.version !== g.version && !(before.phase==='build' && g.phase==='build' && !me.buildDone)) cancelGesture()
+  if (before && moveStamp(before) !== moveStamp(g) && !(before.phase==='build' && g.phase==='build' && !me.buildDone)) cancelGesture()
   if (g.phase === 'end' && (!before || before.phase !== 'end')) {
     reviewPage=0
     revealAt = Date.now()
@@ -172,7 +221,7 @@ function observeTable(before, g) {
 function clockCue(g, me) {
   const deadline = g.phase==='build' ? g.buildDeadline : g.autoDeadline
   const active = g.phase==='play' && g.turn===me.seat || g.phase==='call' && me.options || g.phase==='build' && !me.buildDone
-  const left = Math.ceil((deadline-Date.now())/1000)
+  const left = Math.ceil((deadline-Controls.clock())/1000)
   if (visible && active && left>0 && left<=3 && alertKey!==deadline+'-'+left) {
     alertKey=deadline+'-'+left
     cue('tick')
@@ -443,7 +492,7 @@ function applyPushedView(data) {
     if (data.phase === 'build') buildSelection = []
   }
   if (data.status==='end' && gameState && gameState.status!=='end') overlay=null
-  if (pendingDiscard && data.version !== pendingDiscard.version) pendingDiscard = null
+  if (pendingDiscard && moveStamp(data) !== pendingDiscard.version) pendingDiscard = null
   observeTable(gameState,data)
   gameState = data
   if (deadlineTimer) clearTimeout(deadlineTimer)
@@ -451,11 +500,15 @@ function applyPushedView(data) {
   if (due && data.status === 'playing') {
     const id = gameRoomId
     deadlineTimer = setTimeout(() => {
-      if (gameRoomId === id && gamePollAlive && !busy) refreshGame()
-    }, Math.max(180, due - Date.now() + 35))
+      if (visible && gameRoomId === id && gamePollAlive && !busy) refreshGame()
+    }, Math.max(180, due - Controls.clock() + 35))
   }
   gameError = ''
   gameFailCount = 0
+  reconnecting=false
+  if (data.status==='end' && data.result && data.result.final) rememberScore(data)
+  if (data.phase!=='build' || meOf(data).buildDone) clearDraft(data.roomId)
+  autoPlay()
 }
 
 // 对局中快速兜底，失败时退避
@@ -463,7 +516,7 @@ function gamePollDelay() {
   if (gameFailCount) {
     return Math.min(5000, Math.round(1500 * Math.pow(1.6, Math.min(gameFailCount, 5))))
   }
-  return gameState && gameState.status === 'end' ? 6000 : gamePushReady ? 1800 : 750
+  return gameState && gameState.status === 'end' ? 15000 : gamePushReady ? 2500 : 750
 }
 
 function showToast(text) {
@@ -471,7 +524,7 @@ function showToast(text) {
 }
 
 function refreshGame() {
-  if (!gameRoomId) return Promise.resolve()
+  if (!visible || !gameRoomId) return Promise.resolve()
   const token = session
   const start = Date.now()
   return callGame({ action: gameState ? 'get' : 'init', roomId: gameRoomId }, true).then(data => {
@@ -487,19 +540,18 @@ function refreshGame() {
 }
 
 function gamePollLoop() {
-  if (!gamePollAlive) return
-  const token = session
-  refreshGame().then(() => {
-    if (!gamePollAlive || token !== session) return
-    // 实时监听正常时放慢兜底读取，保持投票同步频率。
-    gameSyncTick++
-    if (gameSyncTick % 2 === 0 || gamePushReady) syncRoomVote()
-    gamePollTimer = setTimeout(gamePollLoop, gamePollDelay())
+  if (!gamePollAlive || !visible || gameState && gameState.status==='end') return
+  const token=session, epoch=++pollEpoch
+  if (gamePollTimer) clearTimeout(gamePollTimer)
+  if (++gameSyncTick%2===0 || gamePushReady || !gameState || room && room.dissolveVote && room.dissolveVote.status==='open') syncRoomVote()
+  refreshGame().then(()=>{
+    if (!gamePollAlive || !visible || token!==session || epoch!==pollEpoch) return
+    gamePollTimer=setTimeout(gamePollLoop,gamePollDelay())
   })
 }
 
-function startGamePolling() {
-  session++
+function startGamePolling(resuming=false) {
+  if(!resuming) session++
   gamePollAlive = true
   watchRoom(gameRoomId)
   gameSyncTick = 0
@@ -519,7 +571,10 @@ function startGamePolling() {
 function enterGame() {
   if (!room || screen === 'gameplay') return
   gameRoomId = room.roomId
+  flags={win:false,skip:false,cut:false,safe:false}
+  reconnecting=false
   gameState = null
+  buildKey=''
   gameError = ''
   gameFailCount = 0
   buildSelection = []
@@ -550,7 +605,7 @@ function gameAction(data, silent) {
     }
     const from = handRects.find(r=>r.id===data.tileId)
     if (from) flight = { at:start, from, tile, old:handRects.slice(), index:me.discards.length }
-    pendingDiscard = { id: data.tileId, version: gameState.version }
+    pendingDiscard = { id: data.tileId, version: moveStamp(gameState) }
     cue('drop')
   }
   busy = true
@@ -559,8 +614,9 @@ function gameAction(data, silent) {
     if (token !== session) return null
     trackLatency(start)
     pendingDiscard = null
-    applyPushedView(result)
     busy = false
+    applyPushedView(result)
+    autoPlay()
     return result
   }).catch(() => {
     if (token !== session) return null
@@ -600,7 +656,7 @@ function confirmModal(title, content, okText, cancelText) {
 
 function voteAgree(agree) {
   if (!room || !room.roomId) return
-  callRoom({ action: 'voteDissolve', roomId: room.roomId, agree: !!agree }, true).then(data => {
+  callRoom({ action: 'voteDissolve', roomId: room.roomId, startedAt:room.dissolveVote.startedAt, agree: !!agree }).then(data => {
     acceptRoom(data)
   }).catch(() => {})
 }
@@ -608,7 +664,7 @@ function voteAgree(agree) {
 function proposeDissolve() {
   if (!room || !room.roomId) return
   const id = room.roomId
-  confirmModal('申请解散', '解散房间需要所有玩家同意。通过后，所有人将返回首页。是否发起投票？', '发起投票', '再想想').then(ok => {
+  confirmModal('申请解散', '投票限时 30 秒。有人反对即否决，到期时离线未投票者弃权，其余人需同意。通过后全员返回首页。', '发起投票', '再想想').then(ok => {
     if (!ok || !room || room.roomId !== id) return
     callRoom({ action: 'proposeDissolve', roomId: id }).then(data => {
       votePromptKey = ''
@@ -635,11 +691,11 @@ function handleRoomVote(r, force) {
   confirmModal(
     '解散投票',
     (v.by === openid ? '你发起的解散申请正在等待其他玩家表决。' : '有玩家申请解散当前对局。') +
-      '\n同意后本局立即结束；任一玩家反对即否决。',
+      '\n投票限时 30 秒。有人反对即否决，离线未投票者到期弃权。',
     '同意解散',
     '反对'
   ).then(ok => {
-    if (ok === null) return // 系统关闭，不代表反对；可通过投票条再次操作
+    if (!room || key!==voteKey(room) || ok === null) return // 系统关闭，不代表反对；可通过投票条再次操作
     voteAgree(ok)
   })
 }
@@ -647,7 +703,7 @@ function handleRoomVote(r, force) {
 // 牌局页轮询时低频同步房间投票
 function syncRoomVote() {
   if (!gameRoomId) return
-  callRoom({ action: 'get', roomId: gameRoomId }, true).then(data => {
+  callRoom({ action: 'get', roomId: gameRoomId, active:visible }, true).then(data => {
     if (!data) return
     acceptRoom(data)
   }).catch(() => {})
@@ -708,7 +764,7 @@ function enterRoom(roomId, roomNo, opts) {
   votePromptKey = ''
   setScreen('room')
   busy = true
-  Promise.all([ensureOpenidSafe(), callRoom({ action: 'get', roomId: roomId || undefined, roomNo: roomNo || undefined }, true)]).then(([,data]) => {
+  Promise.all([ensureOpenidSafe(), callRoom({ action: 'get', active:true, roomId: roomId || undefined, roomNo: roomNo || undefined }, true)]).then(([,data]) => {
     if (screen !== 'room') return
     room = data
     busy = false
@@ -724,8 +780,8 @@ function enterRoom(roomId, roomNo, opts) {
 }
 
 function roomPollLoop(roomId) {
-  if (!roomPollAlive) return
-  callRoom({ action: 'get', roomId }, true).then(data => {
+  if (!roomPollAlive || !visible) return
+  callRoom({ action: 'get', active:true, roomId }, true).then(data => {
     if (!roomPollAlive || screen !== 'room' || !room || room.roomId !== roomId) return
     roomError = ''
     roomFailCount = 0
@@ -734,10 +790,10 @@ function roomPollLoop(roomId) {
     // 网络抖动：保留当前房间画面，退避重试
     roomFailCount++
   }).then(() => {
-    if (roomPollAlive) {
+    if (roomPollAlive && visible && room && room.roomId===roomId) {
       const delay = roomFailCount
         ? Math.min(8000, Math.round(3000 * Math.pow(1.5, Math.min(roomFailCount, 5))))
-        : 650
+        : room.players.length===1 ? 1600 : 650
       pollTimer = setTimeout(() => roomPollLoop(roomId), delay)
     }
   })
@@ -768,6 +824,34 @@ function act(data, onDone) {
   })
 }
 
+let scoreBook=readLocal('que_recent_scores')||[]
+if (!Array.isArray(scoreBook)) scoreBook=[]
+function rememberScore(g) {
+  if(scoreBook.some(r=>r.id===g.roomId)) return
+  const me=meOf(g), rank=g.result.final.find(f=>f.seat===me.seat)
+  if(!rank) return
+  const date=new Date()
+  scoreBook.unshift({id:g.roomId,date:(date.getMonth()+1)+'月'+date.getDate()+'日',mode:g.mode,washizu:!!g.settings.washizu,score:me.score,rank:rank.rank,points:rank.points})
+  scoreBook=scoreBook.slice(0,8)
+  remember('que_recent_scores',scoreBook)
+}
+function drawScores() {
+  withPanel(550,W=>{
+    header('最近战绩 · 本机','home',W)
+    if (!scoreBook.length) drawText('完成整场对局后，结算会保存在这里',W/2,GH/2,14,C.sub,'center')
+    const h=Math.min(42,(GH-68)/8)
+    scoreBook.forEach((r,i)=>{
+      const y=65+h*i
+      ctx.fillStyle=i%2?C.card:C.card2
+      roundRect(14,y,W-28,h-3,6);ctx.fill()
+      drawText(r.date,26,y+h/2-1,13,C.sub)
+      drawText(modeName(r),125,y+h/2-1,13,C.text)
+      drawText('第 '+r.rank+' 位',256,y+h/2-1,14,C.accent)
+      drawText(r.score+' 点',W-122,y+h/2-1,13,C.text,'right')
+      drawText('顺位分 '+r.points,W-26,y+h/2-1,12,C.sub,'right')
+    })
+  })
+}
 function drawHome() {
   withPanel(760, W => {
     const left = Math.floor(W * 0.43)
@@ -782,7 +866,7 @@ function drawHome() {
     ctx.fill()
     ;[0, 4, 8].forEach((t, i) => drawTileFace(cx - 56 + i * 39, GH / 2 - 91, 34, 49, t, i === 1, 0))
     drawText('雀魂对局助手', cx, GH / 2 - 11, 24, C.accent, 'center', 'bold')
-    drawText('十七步   /   三人   /   四人', cx, GH / 2 + 19, 13, C.sub, 'center')
+    drawText('十七步  /  三人  /  四人  /  瓦西子', cx, GH / 2 + 19, 13, C.sub, 'center')
     const profile = getProfile()
     button(28, GH / 2 + 50, left - 52, 36, '昵称 · ' + Array.from(profile.nickname || '点击设置').slice(0, 8).join(''), () => {
       askText('修改昵称', profile.nickname, '请输入昵称', value => {
@@ -795,7 +879,7 @@ function drawHome() {
         wx.showToast({ title: '请先填写昵称', icon: 'none' })
         return
       }
-      createSettings = defaultsFor(createMode)
+      createSettings = loadSettings(createMode)
       setScreen('create')
     }, { bg: C.accent, fg: C.bg, size: 17, weight: 'bold' })
     button(x, top + h + 9, w, h, '输入房间号加入', () => {
@@ -811,7 +895,9 @@ function drawHome() {
     if (pendingRoomNo) {
       button(x, top + 2 * (h + 9), w, h, '加入分享房间 ' + pendingRoomNo, () => enterRoom('', pendingRoomNo), { border: C.accent, bg: C.card, fg: C.accent })
     }
-    button(x, top + (rows - 1) * (h + 9), w, h, '番型查询', () => setScreen('yaku'), { size: 14 })
+    const last=top+(rows-1)*(h+9)
+    button(x,last,w/2-4,h,'番型查询',()=>setScreen('yaku'),{size:14})
+    button(x+w/2+4,last,w/2-4,h,'最近战绩',()=>setScreen('scores'),{size:14})
     fitText(statusText, x + w / 2, GH - 24, w, 11, C.sub, 'center')
   })
 }
@@ -864,17 +950,18 @@ function drawCreate() {
     const modes = [
       { value: 2, label: '2 人 · 十七步' },
       { value: 3, label: '3 人' },
-      { value: 4, label: '4 人' }
+      { value: 4, label: '4 人' },
+      { value: 'washizu', label: '瓦西子麻将' }
     ]
-    const bw = (W - 48 - 16) / 3
+    const bw = (W - 48 - 24) / 4
     modes.forEach((m, i) => {
       button(24 + i * (bw + 8), 68, bw, 38, m.label, () => {
         createMode = m.value
-        createSettings = defaultsFor(m.value)
+        createSettings = loadSettings(m.value)
         scrollY = 0
       }, { bg: createMode === m.value ? C.accent : C.card, fg: createMode === m.value ? C.bg : C.text, size: 14 })
     })
-    const hints = { 2: '34 张起手 · 组 13 张 · 番缚可调', 3: '108 张 · 无二至八万', 4: '136 张 · 标准规则' }
+    const hints = { 2: '34 张起手 · 组 13 张 · 番缚可调', 3: '108 张 · 无二至八万', 4: '136 张 · 标准规则', washizu:'4 人 · 每种牌三明一暗 · 随机摸牌 · 乱序起手 · 理牌顺序公开' }
     drawText(hints[createMode], W / 2, 120, 12, C.sub, 'center')
     const top = GH < 365 ? 130 : 138
     const rows = createRows()
@@ -906,12 +993,27 @@ function drawCreate() {
     button(24, GH - 56, W - 48, 44, '创建并进入房间', () => {
       if (busy) return
       busy = true
-      callRoom({ action: 'create', mode: createMode, settings: createSettings, profile: getProfile() }).then(data => {
+      callRoom({ action: 'create', mode: createMode==='washizu'?4:createMode, settings: createSettings, profile: getProfile() }).then(data => {
         busy = false
+        remember('que_mode',createMode)
+        remember('que_settings_'+createMode,createSettings)
         enterRoom(data.roomId)
       }).catch(() => { busy = false })
     }, { bg: C.card2, size: 17, weight: 'bold' })
   })
+}
+
+function manageSeat(p) {
+  if(!room || !wx.showActionSheet) return
+  const id=room.roomId
+  wx.showActionSheet({itemList:p.ready?['移出房间']:['提醒准备','移出房间'],success:r=>{
+    if(!room || room.roomId!==id) return
+    const payload={roomId:id,target:p.openid}
+    if(!p.ready && r.tapIndex===0) return act({...payload,action:'nudge'})
+    confirmModal('移出房间','确定将 '+p.nickname+' 移出等待室？','移出').then(yes=>{
+      if(yes && room && room.roomId===id) act({...payload,action:'removePlayer'})
+    })
+  }})
 }
 
 function drawRoom() {
@@ -951,9 +1053,13 @@ function drawRoom() {
     ctx.fillStyle = C.card
     roundRect(left, cardY, 150, cardH, 10)
     ctx.fill()
-    drawText('房间号', left + 75, cardY + 16, 11, C.sub, 'center')
+    pushRegion(left,cardY,150,cardH,()=>{
+      if(wx.setClipboardData) wx.setClipboardData({data:String(room.roomNo)})
+      else wx.showToast({title:String(room.roomNo),icon:'none'})
+    })
+    drawText('房间号 · 点按复制', left + 75, cardY + 16, 11, C.sub, 'center')
     drawText(room.roomNo, left + 75, cardY + 44, 28, C.accent, 'center', 'bold')
-    drawText(MODE_LABEL[room.mode] || room.mode + ' 人模式', left + 75, cardY + 71, 11, C.sub, 'center')
+    drawText(modeName(room) || room.mode + ' 人模式', left + 75, cardY + 71, 11, C.sub, 'center')
 
     // 右：规则摘要
     const rx = left + 162
@@ -981,6 +1087,12 @@ function drawRoom() {
         fitText(name, x + seatW / 2, seatsTop + 20, seatW - 10, 14, C.text, 'center', 'bold')
         let st = p.openid === room.ownerOpenid ? '房主' : (p.ready ? '已准备' : '未准备')
         if (p.openid === room.ownerOpenid && p.ready) st = '房主 · 已准备'
+        if(p.connection==='offline') st+=' · 离线'
+        else if(p.connection==='online') st+=' · 在线'
+        if(isOwner && p.openid!==openid && room.status==='waiting') {
+          st+='  ›'
+          pushRegion(x,seatsTop,seatW,seatH,()=>manageSeat(p))
+        }
         drawText(st, x + seatW / 2, seatsTop + 42, 11, p.ready || p.openid === room.ownerOpenid ? C.accent : C.sub, 'center')
       } else {
         drawText('空位 ' + (i + 1), x + seatW / 2, seatsTop + 24, 13, C.sub, 'center')
@@ -1065,6 +1177,70 @@ function example(id, x, y, width, maxW) {
 }
 
 let guideKey='', suggestions=[]
+function secondsLeft(due) {return Math.max(0,Math.ceil((due-Controls.clock())/1000))}
+function drawMetrics() {
+  drawText('操作耗时 · 毫秒',20,26,16,C.accent,'left','bold')
+  const fields=['操作','总往返','云外','云内','读取','写入','推送','绘制']
+  const names={ready:'准备',start:'开局',init:'发牌',discard:'出牌',build:'组牌',get:'同步'}
+  const w=(GW-28)/8,h=Math.min(36,(GH-102)/7)
+  fields.forEach((s,i)=>drawText(s,14+(i+.5)*w,58+h/2,13,C.sub,'center'))
+  Object.keys(names).forEach((key,i)=>{
+    const y=58+(i+1)*h, s=Controls.samples[key]||{}
+    ctx.fillStyle=i%2?C.card:C.card2;roundRect(14,y,GW-28,h-2,5);ctx.fill()
+    ;[names[key],s.total,s.outside,s.cloud,s.read,s.write,s.publish,s.frame].forEach((v,j)=>{
+      drawText(v==null?'—':v,14+(j+.5)*w,y+h/2-1,13,j===1?C.accent:C.text,'center')
+    })
+  })
+  fitText('最近一次请求 · 云外含传输、排队和冷启动等开销，绘制含等待下一帧',GW/2,GH-18,GW-32,12,C.sub,'center')
+}
+function drawQuick(g) {
+  drawText('快捷设置',20,26,17,C.accent,'left','bold')
+  const items=[['win','自动和牌','允许和牌时立即自摸或荣和'],['skip','不鸣牌','自动跳过吃碰杠，保留荣和'],
+    ['cut','立直摸切','保留自摸与暗杠选择'],['safe','现物提示','仅标记所有立直家都打过的牌']]
+  const w=(GW-46)/2,h=Math.min(94,(GH-110)/2)
+  items.forEach(([key,label,desc],i)=>{
+    const x=18+i%2*(w+10), y=59+Math.floor(i/2)*(h+8)
+    const available=g.mode!==2 || key==='win'
+    ctx.fillStyle=flags[key]?C.card2:C.card
+    roundRect(x,y,w,h,12);ctx.fill()
+    drawText(label,x+16,y+h*.33,16,available?C.text:C.sub,'left','bold')
+    fitText(available?desc:'十七步不适用',x+16,y+h*.7,w-32,13,C.sub,'left')
+    if (available) {
+      button(x+w-82,y+h*.33-15,66,30,flags[key]?'已开':'关闭',null,{bg:flags[key]?C.accent:C.bg,fg:flags[key]?C.bg:C.sub,size:13})
+      pushRegion(x,y,w,h,()=>{flags[key]=!flags[key];autoPlay()})
+    }
+  })
+  drawText('仅当前房间生效 · 下次进房默认关闭',GW/2,GH-19,12,C.sub,'center')
+}
+function drawDetails(g) {
+  const me=meOf(g)
+  drawText('牌局详情',20,26,17,C.accent,'left','bold')
+  drawText('指示 → 宝牌',18,78,13,C.sub)
+  const w=Math.min(22,(GW-150)/14)
+  g.doraIndicators.forEach((t,i)=>{
+    const x=112+i*(2*w+38)
+    drawTileFace(x,61,w,w*1.4,t,false,0)
+    drawText('→',x+w+11,77,13,C.accent,'center')
+    drawTileFace(x+w+22,61,w,w*1.4,M.doraOf(t,g.mode),false,0,{highlight:true})
+  })
+  const h=Math.min(62,(GH-143)/g.players.length)
+  g.players.forEach((p,i)=>{
+    const y=106+i*h
+    const member=room.players.find(m=>m.seat===p.seat)
+    const state=p.hosting?'托管':!member?'':member.connection==='offline'?'离线':member.connection==='online'?'在线':'连接待确认'
+    ctx.fillStyle=i%2?C.card:C.card2;roundRect(14,y,GW-28,h-4,6);ctx.fill()
+    fitText(p.nickname,26,y+13,94,13,C.text,'left')
+    drawText(state,26,y+30,11,C.sub)
+    const mw=Math.min(28,Math.floor((h-13)/1.4),Math.floor((GW-196)/16))
+    let x=130
+    if(!p.melds.length) drawText(g.mode===2?'剩余 '+(17-p.discards.length)+' 步':'暂无副露',x,y+h/2-2,13,C.sub)
+    for(const m of p.melds) {
+      m.tiles.forEach(t=>{drawTileFace(x,y+4,mw,mw*1.4,t.t,t.red,0);x+=mw+2})
+      x+=6
+    }
+  })
+  drawText(me.furitenReason || me.noWin || (g.mode===2?'十七步仅可荣和，振听时不能荣和':'振听时不能荣和，仍可自摸'),GW/2,GH-18,13,me.furitenReason||me.noWin?C.danger:C.sub,'center')
+}
 function drawOverlay(g) {
   regions=[]; handRects=[]
   ctx.fillStyle='rgba(3,14,23,.92)'
@@ -1072,16 +1248,22 @@ function drawOverlay(g) {
   const close=()=>{overlay=null;reviewPage=0}
   button(GW-82,10,70,34,'关闭',close,{size:14})
   const deadline=g.phase==='build'?g.buildDeadline:g.autoDeadline
-  if(deadline) drawText('计时继续 · '+Math.max(0,Math.ceil((deadline-Date.now())/1000))+' s',GW-98,27,13,C.accent,'right')
+  if(deadline && g.phase!=='end') drawClock(g,GW/2-72,5,144,37,true)
+  if(overlay==='exposed') return drawExposed(g)
+  if(overlay==='quick') return drawQuick(g)
+  if(overlay==='details') return drawDetails(g)
+  if(overlay==='diagnose') return drawMetrics()
+  if(overlay==='suggest') return drawSuggestions(g)
   if (overlay==='review' && g.previous) return drawResult(Object.assign({meSeat:g.meSeat},g.previous),layout(),true)
   if (overlay==='plans') return drawPlans(g)
   if(overlay==='menu') {
-    drawText('房间 '+(room.roomNo||''),22,27,18,C.text)
+    drawText('房间 '+(room.roomNo||''),22,22,16,C.text)
+    button(GW-172,10,82,34,'诊断',()=>{overlay='diagnose'},{size:13,fg:C.accent})
     const w=Math.min(320,GW-60), x=(GW-w)/2
     const vote=room.dissolveVote
     const open=vote && vote.status==='open'
     const voted=open && vote.votes && vote.votes[state.openid]!=null
-    button(x,GH/2-90,w,44,open?(voted?'已表决 · 等待其他人':'参与解散投票'):'发起解散投票',voted?null:()=>{
+    button(x,GH/2-90,w,44,open?(voted?'等待表决':'参与解散投票')+' · '+secondsLeft(vote.deadline)+' 秒':'发起解散投票',voted?null:()=>{
       close()
       if(open) handleRoomVote(room,true)
       else proposeDissolve()
@@ -1090,23 +1272,25 @@ function drawOverlay(g) {
       close()
       const id=gameRoomId
       confirmModal('退出本局','退出后回到首页，你的座位将按倒计时自动操作。其他人可继续对局，输入房间号可重新加入。','退出','取消').then(ok=>{
-        if(ok && gameRoomId===id) goHome('已退出，座位超时自动操作')
+        if(ok && gameRoomId===id) {signalAway();goHome('已退出，座位超时自动操作')}
       })
     },{fg:C.danger})
-    button(x,GH/2+26,w,44,'回到牌桌',close)
+    button(x,GH/2+26,w/2-4,44,'快捷设置',()=>{overlay='quick'},{size:14})
+    button(x+w/2+4,GH/2+26,w/2-4,44,'副露与宝牌',()=>{overlay='details'},{size:14})
     const options=[['sound','音效'],['buzz','振动'],['sort','理牌'],['theme',themes[prefs.theme][0]]]
+    if(g.settings.washizu) options[2]=['exposed','明牌总览']
     const cw=Math.min(103,(GW-28)/5-5)
     options.forEach(([key,label],i)=>button(GW/2+(i-2.5)*(cw+5),GH/2+82,cw,30,
-      label+(key==='theme'?'桌布':prefs[key]?' 开':' 关'),()=>toggle(key),{size:12,fg:C.accent}))
+      key==='exposed'?label:label+(key==='theme'?'桌布':prefs[key]?' 开':' 关'),()=>key==='exposed'?overlay='exposed':toggle(key),{size:12,fg:C.accent}))
     button(GW/2+1.5*(cw+5),GH/2+82,cw,30,'上局结算',g.previous ? ()=>{overlay='review';reviewPage=0} : null,
       {size:12,fg:g.previous?C.text:C.sub})
-    drawText(prefs.sort?'连续 10 分钟无人操作将自动解散':'手动理牌 · 左右拖动换位，向上拖动出牌',GW/2,GH/2+132,12,C.sub,'center')
+    drawText(g.settings.washizu?'绿标为暗牌 · 横拖换位，向上出牌 · 理牌顺序对所有人可见':prefs.sort?'连续 10 分钟无人操作将自动解散':'手动理牌 · 左右拖动换位，向上拖动出牌',GW/2,GH/2+132,12,C.sub,'center')
     drawText(wx.previewOnly===true?'离线预览':gameFailCount?'正在重连':latency==null?'连接中':'请求 '+latency+' ms',
       22,49,11,gameFailCount || latency>650 ? C.danger : C.sub)
     return
   }
   if(overlay==='river'){
-    drawText('已出牌 · 按出牌顺序',20,26,16,C.text)
+    drawText('各家牌河',20,26,16,C.text)
     const cols=Math.max(14,...g.players.map(p=>p.discards.length))
     const w=Math.min(Math.floor((GW-112)/cols)-3,Math.floor((GH-72)/g.players.length/1.5))
     g.players.forEach((p,i)=>{
@@ -1355,9 +1539,11 @@ function drawNamePlate(x, y, w, p, g) {
   ctx.strokeStyle=isDealer || isTurn ? C.accent : '#7da5ad'
   ctx.lineWidth=isTurn ? 2 : 1
   ctx.stroke()
+  const member=room && room.players.find(q=>q.seat===p.seat)
+  const offline=member && member.connection==='offline'
   const nick=p.nickname || '雀士'
   drawText(Array.from(nick)[0],x+15,y+17,12,C.text,'center','bold')
-  fitText((isDealer ? '东庄' : jk)+' · '+nick,x+31,y+10,w-34,12,isDealer ? C.accent : C.text,'left')
+  fitText((offline?'离线':p.hosting?'托管':isDealer?'东庄':jk)+' · '+nick,x+31,y+10,w-34,12,isDealer ? C.accent : C.text,'left')
   fitText(p.score + (w < 100 ? '' : ' 点') + (p.riichi ? ' · 立直' : '') + (p.hosting ? ' · 托管' : ''), x+31,y+25,w-34,11,p.hosting?C.accent:p.riichi?C.danger:C.sub,'left')
   // 立直棒：名字牌左侧的竖条
   if (p.riichi) {
@@ -1365,6 +1551,111 @@ function drawNamePlate(x, y, w, p, g) {
     ctx.fillStyle='#fff6e3';ctx.fillRect(x-4,y+4,4,26)
     ctx.fillStyle='#ca3b30';ctx.fillRect(x-4,y+15,4,4)
   }
+}
+
+// 同步的是松手后的完整排列。请求串行合并，拖动和出牌不等网络响应。
+let orderJob=null
+function displayedHand(g,me) {
+  if (!orderJob || orderJob.session!==session || orderJob.stamp!==moveStamp(g) || pendingDiscard) return me.hand
+  const byId=new Map(me.hand.map(t=>[t.id,t]))
+  return orderJob.ids.map(id=>byId.get(id))
+}
+function submitOrder(g,ids) {
+  if (busy || pendingDiscard) return
+  selectedTileId=null
+  dirty=true
+  if(orderJob && orderJob.session===session && orderJob.stamp===moveStamp(g)) {
+    orderJob.ids=ids
+    return
+  }
+  const job=orderJob={session,stamp:moveStamp(g),ids}
+  async function send() {
+    try {
+      while(orderJob===job && session===job.session && moveStamp(gameState)===job.stamp) {
+        const ids=job.ids
+        const result=await callGame({action:'reorder',roomId:g.roomId,ids,expectedVersion:gameState.version},true)
+        if(session!==job.session) return
+        applyPushedView(result)
+        if(ids===job.ids) break
+      }
+    } catch (_) {
+      if(orderJob===job && session===job.session) {
+        showToast('理牌未同步，正在刷新')
+        refreshGame()
+      }
+    } finally {
+      if(orderJob===job) orderJob=null
+      dirty=true
+    }
+  }
+  send()
+}
+function sortHand(g) {
+  const me=meOf(g)
+  if (!g.settings.washizu) {
+    handOrder=me.hand.map(t=>t.id)
+    selectedTileId=null
+    return
+  }
+  const tiles=displayedHand(g,me).slice().sort((a,b)=>a.t-b.t || a.id-b.id)
+  submitOrder(g,tiles.map(t=>t.id))
+}
+function markHidden(x,y,w,h) {
+  ctx.fillStyle='#07564c'
+  roundRect(x+w-16,y+h-17,16,17,4);ctx.fill()
+  drawText('暗',x+w-8,y+h-9,12,'#fff','center','bold')
+}
+function publicTile(tile,x,y,w,h) {
+  if(tile) drawTileFace(x,y,w,h,tile.t,tile.red,0,{highlight:tile.t===focusType})
+  else drawTileBack(x,y,w,h,0)
+}
+function drawVisibleSeat(g,p,pos,L) {
+  const tiles=p.visibleHand || []
+  const melds=[].concat(...p.melds.map(m=>m.tiles))
+  const open=()=>{overlay='exposed'}
+  if(pos==='top') {
+    drawNamePlate(8,43,116,p,g)
+    const n=tiles.length+melds.length
+    const step=Math.min(L.btw+2,Math.floor((GW-380)/Math.max(1,n)))
+    const h=Math.min(L.bth,Math.floor(step*1.4))
+    const start=(GW-step*n)/2
+    tiles.concat(melds).forEach((t,i)=>{
+      const x=start+i*step
+      publicTile(t,x,6,step-1,h)
+      if(i>=tiles.length){ctx.fillStyle=C.accent;ctx.fillRect(x,h+8,step-1,2)}
+    })
+    pushRegion(186,3,GW-372,42,open)
+    return
+  }
+  const width=Math.min(202,Math.floor(L.cx-114-3*(L.rth+2)))
+  const x=pos==='left'?8:GW-8-width
+  drawNamePlate(x,82,width,p,g)
+  const cols=width<127?5:7
+  const rows=Math.ceil((tiles.length+melds.length)/cols)
+  const step=Math.min(30,Math.floor(width/cols),Math.floor((GH-L.th-188)/rows/1.4))
+  const h=Math.floor(step*1.4)-2
+  tiles.concat(melds).forEach((tile,i)=>{
+    const px=x+(i%cols)*step,py=121+Math.floor(i/cols)*(h+3)
+    publicTile(tile,px,py,step-1,h)
+    if(i>=tiles.length){ctx.fillStyle=C.accent;ctx.fillRect(px,py+h,step-1,3)}
+  })
+  pushRegion(x,82,width,39+rows*(h+3),open)
+}
+function drawExposed(g) {
+  drawText('明牌总览',18,23,17,C.accent,'left','bold')
+  const row=(GH-76)/4
+  const step=Math.min(Math.floor((GW-122)/14),Math.floor((row-8)/1.4))
+  ;[1,2,3,0].forEach((offset,i)=>{
+    const p=g.players[(g.meSeat+offset)%4]
+    const tiles=offset?p.visibleHand:displayedHand(g,p).map(t=>t.hidden?null:t)
+    const y=49+i*row
+    ctx.fillStyle=i%2?C.card:C.header
+    roundRect(10,y,GW-20,row-3,7);ctx.fill()
+    fitText(offset?POS_NAME[posOf(g,p.seat)]+' · '+p.nickname:'他人看我',20,y+row*.34,82,14,C.text,'left','bold')
+    drawText(tiles.filter(Boolean).length+' 明  '+tiles.filter(t=>!t).length+' 暗',20,y+row*.68,12,C.sub)
+    tiles.forEach((tile,k)=>publicTile(tile,110+k*step,y+3,step-2,step*1.4))
+  })
+  drawText('牌背为暗牌 · 顺序与本人手牌一致 · 一键理牌后，其他人也能看到排列变化',GW/2,GH-13,12,C.sub,'center')
 }
 
 function drawOpponent(g, seat, pos, L) {
@@ -1375,9 +1666,9 @@ function drawOpponent(g, seat, pos, L) {
     drawNamePlate(64, 43, 116, p, g)
     const bw = L.btw
     const total = count * (bw + 1) + p.melds.reduce((sum, m) => sum + meldWidth(m, 0.75) + 6, 0)
-    const scale = Math.min(1, (GW - 304) / Math.max(1, total))
+    const scale = Math.min(1, (GW - (g.mode===2?304:382)) / Math.max(1, total))
     ctx.save()
-    ctx.translate(Math.max(188, L.cx - total * scale / 2), 8)
+    ctx.translate(Math.max(188, Math.min(GW-(g.mode===2?112:190)-total*scale,L.cx-total*scale/2)), 8)
     ctx.scale(scale, scale)
     let x = 0
     for (let i = 0; i < count; i++) {
@@ -1416,13 +1707,13 @@ function drawOpponent(g, seat, pos, L) {
 }
 
 function drawMyArea(g, L, me) {
-  const hand = prefs.sort ? me.hand || [] : Table.ordered(me.hand || [],handOrder,me.drawnId)
+  const hand = g.settings.washizu ? displayedHand(g,me) : prefs.sort ? me.hand || [] : Table.ordered(me.hand || [],handOrder,me.drawnId)
   if (!pendingDiscard) handOrder = hand.map(t=>t.id)
   const isRiichi = me.riichi
   const drawnId = me.drawnId
   const scale = 0.8
   const meldsWidth = me.melds.reduce((a, m) => a + meldWidth(m, scale) + 6, 0)
-  const drawnSeparate = hand.some(t => t.id === drawnId)
+  const drawnSeparate = hand.length && hand[hand.length-1].id === drawnId
   const handWidth = hand.length * (L.tw + 2) + (drawnSeparate ? 10 : 0)
   const total = handWidth + meldsWidth
   let x = L.cx - total / 2
@@ -1439,6 +1730,14 @@ function drawMyArea(g, L, me) {
       const px = old ? x + (old.x-x)*Math.pow(1-flight.progress,2) : x
       const fresh = t.id===drawnId && Date.now()-turnStarted<1100
       drawTileFace(px, y - raised, L.tw, L.th, t.t, t.red, 0, { highlight: raised > 0 || fresh })
+      if (flags.safe && g.mode!==2) {
+        const threats=g.players.filter(p=>p.seat!==me.seat && p.riichi)
+        if (threats.length && threats.every(p=>p.discards.some(d=>d.t===t.t))) {
+          ctx.fillStyle='#006e60';roundRect(px+1,y-raised,16,16,4);ctx.fill()
+          drawText('现',px+9,y-raised+8,11,'#fff','center','bold')
+        }
+      }
+      if (g.settings.washizu && t.hidden) markHidden(px,y-raised,L.tw,L.th)
       if (locked) {
         ctx.fillStyle = 'rgba(0,0,0,0.35)'
         roundRect(x, y - raised, L.tw, L.th, 4)
@@ -1459,32 +1758,58 @@ function drawMyArea(g, L, me) {
 
 let handRects = []
 
-function drawCenter(g, L) {
-  const n = g.players.length
-  const r = g.round || {}
-  const kyoku = (r.kyoku % n) + 1
-  const boxW = 170
-  const x=L.cx-85, y=L.cy-34
+// 同一倒计时组件用于牌桌、组牌和覆盖面板。数字和进度条同时提示余量。
+function drawClock(g,x,y,w,h,compact=false) {
+  const me=meOf(g)
+  const build=g.phase==='build', call=g.phase==='call'
+  const due=build?g.buildDeadline:g.autoDeadline
+  if (!due) return
+  const active=build?!me.buildDone:call?!!me.options:g.turn===g.meSeat
+  const ms=Math.max(0,due-Controls.clock())
+  const sec=Math.ceil(ms/1000)
+  const limit=build?(g.settings.buildTime||180):(g.settings.thinkTime||5)
+  const urgent=sec<=3 && !pendingDiscard
+  const title=build?active?'组牌':'等对方':call?active?'请响应':'等响应':active?'你出牌':pendingDiscard?'提交中':(POS_NAME[posOf(g,g.turn)]||'对方')+'出牌'
+  const color=urgent?'#ffebe1':active?'#ffe4a1':'#c7e3ea'
+  ctx.fillStyle=urgent?'#a22e24':active?'#573f20':'#12394a'
+  roundRect(x,y,w,h,9);ctx.fill()
+  ctx.lineWidth=urgent?2.5:1.3;ctx.strokeStyle=urgent?'#ffaf83':active?'#f8c167':'#6993a6';ctx.stroke()
+  const time=build && sec>=60?Math.floor(sec/60)+':'+('0'+sec%60).slice(-2):sec+''
+  if(compact) {
+    drawText(title,x+10,y+h/2-2,13,color,'left','bold')
+    drawText(time+(time.includes(':')?'':' s'),x+w-10,y+h/2-2,urgent?24:20,color,'right','bold')
+  } else {
+    drawText(title,x+w/2,y+13,13,color,'center','bold')
+    drawText(time,x+w/2,y+39,urgent?38:33,color,'center','bold')
+  }
+  ctx.fillStyle='rgba(0,0,0,.35)'
+  ctx.fillRect(x+6,y+h-7,w-12,4)
+  ctx.fillStyle=urgent?'#fff4c9':active?'#ffd074':'#9ad6e0'
+  ctx.fillRect(x+6,y+h-7,(w-12)*Math.min(1,ms/(1000*limit)),4)
+}
+function drawCenter(g,L) {
+  const r=g.round, x=L.cx-96, y=L.cy-34
   ctx.fillStyle='#0a2430'
-  roundRect(x,y,boxW,68,10);ctx.fill()
-  ctx.strokeStyle='#8f9277';ctx.lineWidth=1;ctx.stroke()
-  drawText(WINDS[r.bakaze || 0] + kyoku + '局',x+12,y+15,16,C.accent,'left','bold')
-  drawText((r.honba||0)+' 本场',x+65,y+15,11,C.text)
-  drawText(g.minHan ? g.minHan+' 番缚' : '无番缚',x+158,y+15,11,C.sub,'right')
-  const left = g.mode===2 ? 17-meOf(g).discards.length : g.wallCount
-  drawText((g.mode===2?'余步 ':'余牌 ')+left,x+12,y+36,12,C.text)
-  drawText('立直 '+(r.riichiSticks||0),x+12,y+54,11,C.sub)
-  const dora = g.doraIndicators || []
-  const dw = Math.min(20,Math.floor(94/dora.length)-2)
-  const dx = x+160 - dora.length*(dw+2)
-  dora.forEach((t, i) => drawTileFace(dx + i * (dw + 2), L.cy - 3, dw, 27, t, false, 0))
-  if (dora.length<=2) drawText('指示',dx-7,y+44,11,C.sub,'right')
+  roundRect(x,y,192,68,10);ctx.fill()
+  ctx.strokeStyle='#879b99';ctx.lineWidth=1;ctx.stroke()
+  drawClock(g,x,y,76,68)
+  drawText(WINDS[r.bakaze||0]+(r.kyoku%g.players.length+1)+'局',x+84,y+13,14,C.accent,'left','bold')
+  drawText((r.honba||0)+'本 '+(r.riichiSticks||0)+'棒',x+185,y+13,11,C.sub,'right')
+  const left=g.mode===2 ? 17-meOf(g).discards.length : g.wallCount
+  drawText((g.mode===2?'余步 ':g.settings.washizu?'牌池 ':'余牌 ')+left,x+84,y+31,12,left<=3?C.danger:C.text,'left','bold')
+  drawText(g.minHan?g.minHan+'番缚':'无番缚',x+185,y+31,11,C.sub,'right')
+  const dora=g.doraIndicators||[]
+  const dw=Math.min(17,Math.floor(102/dora.length)-2)
+  const dx=x+185-dora.length*(dw+2)
+  if (dora.length<=3) drawText('宝牌 ›',x+84,y+52,11,C.accent)
+  dora.forEach((t,i)=>drawTileFace(dx+i*(dw+2),y+40,dw,23,t,false,0))
+  pushRegion(x+78,y+33,114,38,()=>{overlay='details'})
 }
 
 function drawActionButtons(g, L, me) {
   const y = GH - L.th - 67
   const bw = GW < 660 ? 52 : 64
-  const bh = 38
+  const bh = 42
   const items = []
   const myTurn = g.phase === 'play' && g.turn === me.seat
   if (myTurn && g.mode !== 2) {
@@ -1545,8 +1870,89 @@ function pickIds(hand, types) {
 let buildOrder = [], buildRects = [], buildDrag = null, buildKey = '', trayY = 0
 let buildHint = {}
 let plans = [], edits = [], initialOrder = []
+let locks=[],locking=false,draftSig='',draftRoom='',recommendations=[],searching=false,searchToken=0
+const draftSlot='que_build_v2'
+function persistDraft() {
+  if (!gameState || gameState.phase!=='build' || meOf(gameState).buildDone || !buildKey) return
+  const sig=[buildKey,buildOrder,buildSelection,locks,plans.map(p=>p && p.selection.join('.'))].join('/')
+  if(sig===draftSig) return
+  draftSig=sig
+  draftRoom=gameState.roomId
+  remember(draftSlot,{key:buildKey,roomId:draftRoom,...snapshotBuild(),
+    plans:plans.map(p=>p && {selection:p.selection,order:p.order,locks:p.locks})})
+}
+function clearDraft(roomId) {
+  if(draftRoom!==roomId) return
+  draftRoom=draftSig=''
+  searchToken++
+  try { wx.removeStorageSync(draftSlot) } catch (_) {}
+}
+function resumeBuild(g,me) {
+  const saved=readLocal(draftSlot)
+  if(!Controls.validDraft(saved,me.pool,buildKey)) return
+  restoreBuild(saved)
+  const byId=new Map(me.pool.map(t=>[t.id,t]))
+  ;(saved.plans||[]).slice(0,3).forEach((p,i)=>{
+    if(Controls.validDraft({...p,key:buildKey},me.pool,buildKey))
+      plans[i]={...p,info:Table.analyze(g,me,p.selection.map(id=>byId.get(id)))}
+  })
+}
+function applySuggestion(row,me) {
+  if(!row || !locks.every(id=>row.hand.some(t=>t.id===id))) return
+  rememberBuild()
+  buildSelection=[].concat(...Table.groups(row.hand,row.info.waits[0])).map(t=>t.id)
+  buildOrder=initialOrder.filter(id=>!buildSelection.includes(id))
+  locking=false
+  overlay=null
+  persistDraft()
+}
+function recommend(g,me,auto) {
+  const token=++searchToken,key=buildKey
+  const task=Suggest.search(g,me,locks)
+  searching=true
+  recommendations=[]
+  if(!auto) overlay='suggest'
+  function step(){
+    if (token!==searchToken || key!==buildKey || screen!=='gameplay' || !gameState || gameState.phase!=='build' ||
+      meOf(gameState).buildDone || !visible || (!auto && overlay!=='suggest')) {
+      if(token===searchToken) searching=false
+      return
+    }
+    const done=task.advance(auto?12:6,auto?100:320)
+    if (!done) { setTimeout(step,0); return }
+    searching=false
+    dirty=true
+    recommendations=task.results()
+    if (auto && recommendations.length) applySuggestion(recommendations[0],me)
+    if (!recommendations.length) wx.showToast({title:'未找到合适组合，请尝试减少锁定',icon:'none'})
+  }
+  step()
+}
+function drawSuggestions(g) {
+  const me=meOf(g)
+  drawText('推荐 · 锁定 '+locks.length+' 张',18,25,15,C.accent,'left','bold')
+  if(searching || !recommendations.length) {
+    drawText(searching?'正在比较候选牌组…':'未找到听牌，请减少锁定或手动选牌',GW/2,GH/2,16,C.sub,'center')
+    return
+  }
+  const h=Math.min(90,(GH-86)/3)
+  recommendations.forEach((row,i)=>{
+    const y=54+i*h
+    ctx.fillStyle=i%2?C.card:C.card2
+    roundRect(14,y,GW-28,h-6,9);ctx.fill()
+    drawText(['均衡','高番','宽听'][i],28,y+24,15,C.accent,'left','bold')
+    const w=Math.min(28,Math.floor((GW-206)/13)-2,Math.floor((h-35)/1.4))
+    row.hand.forEach((t,j)=>drawTileFace(82+j*(w+2),y+5,w,w*1.4,t.t,t.red,0,{highlight:locks.includes(t.id)}))
+    const waits=row.info.rows.map(r=>tileName(r.t)+'×'+r.left).join(' ')
+    const detail=row.level===2?'达标未见 '+row.wide+' 张':row.level===1?'预计未达番缚':'待牌已见完'
+    const best=row.info.best
+    fitText(detail+(best?' · 最高 '+best.han+' 番 '+best.points+' 点':'')+' · '+waits,28,y+h-19,GW-160,12,row.level===2?C.text:C.danger,'left')
+    button(GW-105,y+h/2-22,74,37,'采用',()=>applySuggestion(row,me),{bg:C.accent,fg:C.bg,size:14})
+  })
+  drawText('按普通荣和估算 · 优先达标，三种偏好可能选中相同组合',GW/2,GH-17,12,C.sub,'center')
+}
 function snapshotBuild() {
-  return { order:buildOrder.slice(), selection:buildSelection.slice() }
+  return { order:buildOrder.slice(), selection:buildSelection.slice(), locks:locks.slice() }
 }
 function rememberBuild() {
   edits.push(snapshotBuild())
@@ -1555,6 +1961,7 @@ function rememberBuild() {
 function restoreBuild(plan) {
   if (!plan) return
   buildSelection=plan.selection.slice()
+  locks=(plan.locks||[]).filter(id=>buildSelection.includes(id))
   buildOrder=plan.order.slice()
   buildDrag=null
 }
@@ -1596,6 +2003,7 @@ function drawPlans(g) {
   fitText('仅本轮保留 · 按普通荣和估算，未含里宝、和牌赤五和场棒',GW/2,GH-17,GW-24,12,C.sub,'center')
 }
 function relocated(id, toTray, target) {
+  if (locks.includes(id) || locks.includes(target)) return null
   const state=snapshotBuild()
   const from=state.selection.includes(id) ? state.selection : state.order
   const to=toTray ? state.selection : state.order
@@ -1612,6 +2020,7 @@ function relocated(id, toTray, target) {
   return state
 }
 function moveBuild(id,toTray,target) {
+  if(locks.includes(id) || locks.includes(target)) return wx.showToast({title:'请先解除锁定',icon:'none'})
   const next=relocated(id,toTray,target)
   if (!next) {
     if (target==null && toTray) wx.showToast({title:'已选满，请拖到牌上替换',icon:'none'})
@@ -1623,7 +2032,8 @@ function moveBuild(id,toTray,target) {
 function drawBuild(g, L, me) {
   buildRects = []
   if (me.buildDone) {
-    drawText('组牌已确认 · 等待对方', L.cx,L.cy,18,C.accent,'center')
+    drawClock(g,L.cx-76,L.cy-57,152,46,true)
+    drawText('组牌已确认 · 等待对方', L.cx,L.cy+20,18,C.accent,'center')
     return
   }
   const pool = me.pool || []
@@ -1639,14 +2049,16 @@ function drawBuild(g, L, me) {
     buildHint = {}
     buildSelection = []
     buildDrag = null
+    locks=[];locking=false;searchToken++;searching=false;draftSig=''
+    resumeBuild(g,me)
   }
-  const left = Math.max(0, Math.ceil((g.buildDeadline - Date.now())/1000))
+  persistDraft()
   const opponent = g.players.find(p=>p.seat!==me.seat)
   button(126,6,56,31,'方案',busy?null:()=>{overlay='plans'},{size:13,fg:C.accent})
   button(186,6,56,31,'撤销',edits.length&&!busy ? ()=>restoreBuild(edits.pop()) : null,{size:13,fg:edits.length?C.text:C.sub})
-  drawText(opponent.buildDone ? '对方已组牌' : '对方组牌中', Math.max(307,L.cx),21,13,C.sub,'center')
-  drawText('剩余 '+left+' 秒',GW-18,21,14,left<=20?C.danger:C.accent,'right','bold')
-  const w = Math.floor(Math.min((GW-28)/17-3, (GH-148)/4.3, 42)), h=Math.round(w*1.4)
+  drawClock(g,Math.max(249,L.cx-72),4,144,36,true)
+  drawText(opponent.buildDone ? '对方已组牌' : '对方组牌中', GW-18,21,13,C.sub,'right')
+  const w = Math.floor(Math.min((GW-28)/17-3, (GH-169)/4.25, 42)), h=Math.round(w*1.4)
   const start = (GW-17*(w+3))/2
   trayY = 53 + 2*(h+6)
   const moving=buildDrag && buildDrag.moved
@@ -1659,7 +2071,12 @@ function drawBuild(g, L, me) {
     const id=display[i], tile=byId.get(id)
     if (moving && id===buildDrag.id) mark={x,y}
     if (tile && !(moving && buildDrag.id===id)) {
-      drawTileFace(x,y,w,h,tile.t,tile.red,0)
+      const fixed=locks.includes(id)
+      drawTileFace(x,y,w,h,tile.t,tile.red,0,{highlight:fixed})
+      if(fixed) {
+        ctx.fillStyle='#704b16';roundRect(x,y,17,16,4);ctx.fill()
+        drawText('锁',x+8,y+8,11,C.text,'center')
+      }
     } else {
       ctx.fillStyle='rgba(0,0,0,.17)'
       roundRect(x,y,w,h,4); ctx.fill()
@@ -1693,18 +2110,18 @@ function drawBuild(g, L, me) {
     tx+=w+3
   }
   const summary=valid?estimateLine(buildHint):buildHint.labels.join(' · ') || '整理牌可将顺子、刻子、对子分组'
-  fitText(summary,L.cx,GH-62,GW-36,13,valid && (!buildHint.best || !buildHint.best.enough)?C.danger:C.text,'center')
+  const low=valid && (!buildHint.best || !buildHint.best.enough)
+  const risk=buildHint.rows.some(r=>r.left<=1)
+  const sy=GH-69
+  fitText(locking?'点选下方手牌锁定或解锁，完成后点左侧按钮':summary+(risk?' · 少牌':''),
+    L.cx,sy,GW-224,13,low?C.danger:risk?C.accent:C.text,'center')
+  button(14,sy-16,88,32,locking?'完成锁定':'锁定 '+locks.length+' 张',()=>{locking=!locking},{bg:locking?C.accent:C.card2,fg:locking?C.bg:C.text,size:13})
+  button(GW-102,sy-16,88,32,'智能推荐',()=>recommend(g,me,false),{bg:C.card2,fg:C.accent,size:13})
   const bw=Math.min(142,(GW-50)/4)
   const btn=(i,name,fn,bg,fg)=>button(L.cx+(i-2)*(bw+6)+3,GH-45,bw,36,name,busy?null:fn,{bg,fg,size:14})
   btn(0,'整理牌',()=>{rememberBuild();buildOrder.sort(sort);buildSelection=[].concat(...buildHint.grouped).map(t=>t.id)})
-  btn(1,'自动组牌',()=>{
-    const hand=M.pickTenpai(pool)
-    if(!hand) return wx.showToast({title:'未找到听牌，请手动选择',icon:'none'})
-    rememberBuild()
-    buildSelection=[].concat(...Table.groups(hand,M.waitsOf(M.typesOf(hand),0)[0])).map(t=>t.id)
-    buildOrder=pool.map(t=>t.id).filter(id=>!buildSelection.includes(id)).sort(sort)
-  })
-  btn(2,'重置',()=>{rememberBuild();buildOrder=initialOrder.slice();buildSelection=[]})
+  btn(1,searching?'计算中…':'自动组牌',()=>recommend(g,me,true))
+  btn(2,'重置',()=>{rememberBuild();locks=[];locking=false;buildOrder=initialOrder.slice();buildSelection=[]})
   btn(3,busy?'提交中…':'确认组牌',valid&&!busy?()=>gameAction({action:'build',tiles:buildSelection.slice()}):null,valid?C.accent:C.card,valid?C.bg:C.sub)
   if(buildDrag && buildDrag.moved){
     const t=byId.get(buildDrag.id)
@@ -1934,7 +2351,8 @@ function drawGameplay() {
   ctx.fillStyle = 'rgba(0,0,0,0.35)'
   ctx.fillRect(0, 0, GW, 0)
   const voting = room && room.dissolveVote && room.dissolveVote.status==='open'
-  button(6,6,56,31,g && g.status==='end'?'首页':voting?'投票':'菜单',()=>{ if (g && g.status!=='end') overlay='menu'; else goHome() },{size:13,fg:voting?C.accent:C.text})
+  button(6,6,56,31,g && g.status==='end'?'首页':voting?'投票 '+secondsLeft(room.dissolveVote.deadline):'菜单',()=>{ if (g && g.status!=='end') overlay='menu'; else goHome() },{size:13,fg:voting?C.accent:C.text})
+  if(g && g.phase==='end') button(68,6,84,32,'查看牌河',()=>{overlay='river'},{size:13})
   if(g && g.phase!=='end') {
     button(66,6,56,31,'番型',()=>{overlay='guide'},{size:13,fg:C.accent})
     if(g.phase!=='build') button(126,6,56,31,'牌河',()=>{overlay='river'},{size:13})
@@ -1968,7 +2386,10 @@ function drawGameplay() {
   if (g.phase !== 'build' && g.phase !== 'end') {
     g.players.forEach(p => {
       const pos = posOf(g, p.seat)
-      if (pos !== 'me') drawOpponent(g, p.seat, pos, L)
+      if (pos !== 'me') {
+        if (g.settings.washizu) drawVisibleSeat(g,p,pos,L)
+        else drawOpponent(g,p.seat,pos,L)
+      }
       if (g.phase !== 'end') drawRiver(g, p.seat, pos, L)
     })
   }
@@ -1984,28 +2405,28 @@ function drawGameplay() {
     // 状态提示
     const myTurn = g.phase === 'play' && g.turn === me.seat
     const advice = selectionHint(g,me)
-    const tip = pendingDiscard ? '正在提交出牌…' : g.phase === 'call'
+    const tip = me.noWin && !me.tsumo ? me.noWin : pendingDiscard ? '正在提交出牌…' : g.phase === 'call'
       ? (me.passed ? '已跳过，等待其他玩家…' : (me.options ? '可以选择：' + (me.options.ron ? '荣和 ' : '') + (me.options.pon ? '碰 ' : '') + (me.options.chi && me.options.chi.length ? '吃 ' : '') + (me.options.kan ? '杠' : '') : '等待其他玩家表态…'))
-      : (myTurn ? (g.mode === 2 ? '轮到你：点选待打牌打出' : (me.riichi ? '立直中：只能打出摸到的牌' : '轮到你：点选两次或向上拖动手牌打出')) : '等待 ' + POS_NAME[posOf(g, g.turn)] + ' 打牌…')
+      : (myTurn ? (g.mode === 2 ? '轮到你：点选待打牌打出' : (me.riichi ? '立直中：只能打出摸到的牌' : g.settings.washizu?'横拖理牌 · 上滑出牌 · 绿标为暗牌':'轮到你：点选两次或向上拖动手牌打出')) : '等待 ' + POS_NAME[posOf(g, g.turn)] + ' 打牌…')
     if (g.mode === 2) {
       // 十七步：中央信息框左侧显示状态，右侧显示待打牌（可任选一张打出）
       fitText(tip, L.cx - 100, L.cy, 190, 13, myTurn ? C.accent : C.sub, 'right')
       if (me.furiten) drawText('振听', L.cx - 100, L.cy + 22, 12, C.danger, 'right', 'bold')
       if (g.phase === 'play') {
         const q = me.queue || []
-        const qw = Math.floor(Math.min(L.tw * 0.66, (GW / 2 - 114) / 9 - 2))
-        const qh = Math.floor(qw / 0.7)
-        const perRow = 9
-        const qx = L.cx + 100
-        const qy0 = L.cy - qh - 10
+        const perRow=7
+        const qw=Math.floor(Math.min(36,(GW/2-116)/perRow-3,(GH-L.th-112)*.7/3))
+        const qh=Math.floor(qw/.7)
+        const qx=L.cx+107
+        const qy0=Math.floor((GH-L.th-3*(qh+9)+54)/2)
         drawText('待打 ' + q.length + ' 张', qx, qy0 - 12, 11, C.sub, 'left')
         q.forEach((t, i) => {
-          const x = qx + (i % perRow) * (qw + 2)
-          const y = qy0 + Math.floor(i / perRow) * (qh + 8)
-          const raised = selectedTileId === t.id ? 12 : 0
+          const x = qx + (i % perRow) * (qw + 3)
+          const y = qy0 + Math.floor(i / perRow) * (qh + 9)
+          const raised = selectedTileId === t.id ? 5 : 0
           const dragging = drag && drag.moved && drag.tileId === t.id
           if (!dragging) drawTileFace(x, y - raised, qw, qh, t.t, t.red, 0, { highlight: raised > 0 })
-          handRects.push({ id: t.id, x, y: y - 12, w: qw, h: qh + 12, queue: true })
+          handRects.push({ id: t.id, x:x-1, y:y-5, w:qw+2, h:qh+8, queue:true })
         })
         if (!q.length && myTurn) drawText('没有可打的牌了', qx, qy0 + qh / 2, 12, C.danger, 'left')
       }
@@ -2015,22 +2436,23 @@ function drawGameplay() {
         roundRect(L.cx-145,48,290,32,10);ctx.fill()
         fitText(advice,L.cx,64,278,14,C.accent,'center','bold')
       } else fitText(tip, L.cx, GH - L.th - 17, 300, 12, myTurn ? C.accent : C.sub, 'center')
-      if (me.furiten) drawText('振听', GW - 160, GH - L.th - 17, 12, C.danger, 'right', 'bold')
+      if (me.furiten) button(GW-89,GH-L.th-32,78,25,'振听原因',()=>{overlay='details'},{fg:C.danger,size:12})
     }
   }
   if (g.phase==='play' || g.phase==='call') {
+    if (g.mode!==2) {
+      button(GW-185,6,76,32,'一键理牌',()=>sortHand(g),{size:13,fg:C.bg,bg:C.accent})
+      if(g.settings.washizu) button(GW-125,43,116,34,'明牌总览  ›',()=>{overlay='exposed'},{size:14,fg:C.accent})
+    }
     const network=wx.previewOnly===true?'模拟':gameFailCount?'重连':latency==null?'连接中':latency+' ms'
-    drawText(network,GW-60,44,10,gameFailCount || latency>650?C.danger:'#c1e6da','center')
+    button(GW-105,6,96,32,'快捷  '+network,()=>{overlay='quick'},{size:12,fg:gameFailCount || latency>650?C.danger:'#cfefe7'})
+    if (reconnecting || gameFailCount) {
+      ctx.fillStyle=C.bg; roundRect(GW/2-110,46,220,33,8);ctx.fill()
+      drawText('重新同步中 · 第 '+Math.max(1,gameFailCount)+' 次',GW/2,62,13,C.accent,'center')
+    }
   }
   if (gameFailCount >= 2) {
     button(GW - 158, 38, 146, 32, '连接中断 · 点击重试', refreshGame, { bg: C.danger, fg: C.bg, size: 13 })
-  } else if (g.autoDeadline && (g.phase === 'play' || g.phase === 'call')) {
-    const seconds = Math.max(0, Math.ceil((g.autoDeadline - Date.now()) / 1000))
-    const color = seconds <= 3 ? C.danger : C.accent
-    ctx.fillStyle = C.bg
-    roundRect(GW - 110, 7, 100, 29, 9)
-    ctx.fill()
-    drawText((g.phase === 'call' ? '响应 ' : '托管前 ') + seconds + ' s', GW - 60, 21, 13, color, 'center', 'bold')
   }
   // 事件提示
   const lt = logText(g)
@@ -2045,7 +2467,12 @@ function drawGameplay() {
     drawText(toast.text, L.cx, 74, 13, C.text, 'center')
   }
   if (g.phase==='play' || g.phase==='call') drawMotion(g)
-  if (overlay && (g.status !== 'end' || overlay==='review')) drawOverlay(g)
+  if (g.phase==='play' && g.mode===2) {
+    const rival=g.players.find(p=>p.seat!==me.seat)
+    drawText('我余 '+(17-me.discards.length)+' 步 · 对方余 '+(17-rival.discards.length)+' 步',
+      L.cx-108,L.cy-28,12,me.discards.length>=14?C.danger:C.text,'right')
+  }
+  if (overlay && (g.status !== 'end' || overlay==='review' || overlay==='river')) drawOverlay(g)
 }
 
 // ---------- 触摸 ----------
@@ -2061,32 +2488,42 @@ function hitHand(x, y) {
 let press = null
 function cancelGesture() { press = null; drag = null; buildDrag = null }
 if (wx.onTouchCancel) wx.onTouchCancel(cancelGesture)
-if (wx.onHide) wx.onHide(()=>{ visible=false; cancelGesture() })
+if (wx.onHide) wx.onHide(()=>{
+  visible=false
+  pollEpoch++
+  cancelGesture()
+  persistDraft()
+  if(gamePollTimer) clearTimeout(gamePollTimer)
+  if(pollTimer) clearTimeout(pollTimer)
+  if(gameWatcher) {try{gameWatcher.close()}catch(_){};gameWatcher=null}
+  gamePushReady=false
+})
 wx.onTouchStart(e => {
   unlock()
+  if(searching && !overlay){searchToken++;searching=false}
   cancelGesture()
-  const t = e.changedTouches && e.changedTouches[0]
+  const t = touchPoint(e)
   if (!t || inputState) return
   lastTouchY = t.clientY
   if (!overlay && screen === 'gameplay' && gameState && gameState.phase === 'build' && !busy && !meOf(gameState).buildDone) {
     const hit = buildHit(t)
     if (hit) { buildDrag = {id:hit.id, x:t.clientX, y:t.clientY, ox:t.clientX, oy:t.clientY}; return }
   }
-  if (!overlay && !busy && screen === 'gameplay' && gameState && gameState.phase === 'play') {
+  if (!overlay && !busy && screen === 'gameplay' && gameState && (gameState.phase === 'play' || (gameState.settings.washizu && gameState.phase==='call'))) {
     const r = hitHand(t.clientX, t.clientY)
     if (r) {
       const me = meOf(gameState)
-      const myTurn = gameState.turn === me.seat
+      const myTurn = gameState.phase==='play' && gameState.turn === me.seat
       const isNext = r.queue ? true : (gameState.mode === 2 ? false : true)
       const allowed = myTurn && isNext && !(me.riichi && !r.queue && r.id !== me.drawnId)
-      drag = { version: gameState.version, tileId: r.id, startX: t.clientX, startY: t.clientY, x: t.clientX, y: t.clientY, dx: t.clientX - r.x, dy: t.clientY - r.y, moved: false, allowed }
+      drag = { version: moveStamp(gameState), tileId: r.id, startX: t.clientX, startY: t.clientY, x: t.clientX, y: t.clientY, dx: t.clientX - r.x, dy: t.clientY - r.y, moved: false, allowed }
       return
     }
   }
   for (let i = regions.length - 1; i >= 0; i--) {
     const r = regions[i]
     if (t.clientX >= r.x && t.clientX <= r.x + r.w && t.clientY >= r.y && t.clientY <= r.y + r.h) {
-      press = { r, x: t.clientX, y: t.clientY, screen, version: gameState && gameState.version }
+      press = { r, x: t.clientX, y: t.clientY, screen, version: moveStamp(gameState) }
       return
     }
   }
@@ -2094,7 +2531,7 @@ wx.onTouchStart(e => {
 
 wx.onTouchMove(e => {
   dirty=true
-  const t = e.changedTouches && e.changedTouches[0]
+  const t = touchPoint(e)
   if (!t) return
   if (buildDrag) {
     const over=buildHit(t)
@@ -2120,9 +2557,14 @@ wx.onTouchMove(e => {
 wx.onTouchEnd(e => {
   dirty=true
   if(buildDrag) {
-    const d=buildDrag, t=e.changedTouches && e.changedTouches[0]
+    const d=buildDrag, t=touchPoint(e)
     buildDrag=null
     if (!t || !gameState || gameState.phase!=='build' || meOf(gameState).buildDone) return
+    if(locking && !d.moved && buildSelection.includes(d.id)) {
+      rememberBuild()
+      locks=locks.includes(d.id)?locks.filter(id=>id!==d.id):locks.concat(d.id)
+      return
+    }
     const hit=buildHit(t)
     moveBuild(d.id,d.moved?t.clientY>=trayY:!buildSelection.includes(d.id),d.moved&&hit?hit.id:null)
     return
@@ -2130,20 +2572,37 @@ wx.onTouchEnd(e => {
   if (press) {
     const tap = press
     press = null
-    const t = e.changedTouches && e.changedTouches[0]
-    if (t && tap.screen === screen && (screen !== 'gameplay' || tap.version === (gameState && gameState.version)) &&
+    const t = touchPoint(e)
+    if (t && tap.screen === screen && (screen !== 'gameplay' || tap.version === moveStamp(gameState)) &&
         Math.hypot(t.clientX - tap.x, t.clientY - tap.y) <= 8) tap.r.onClick()
     return
   }
   if (!drag) return
   const d = drag
   drag = null
-  if (d.version !== (gameState && gameState.version)) return
+  if (d.version !== moveStamp(gameState)) return
   const me = gameState ? meOf(gameState) : null
   if (!me) return
-  if (!prefs.sort && gameState.mode !== 2 && d.moved && Math.abs(d.y-d.startY)<36) {
+  const end=touchPoint(e)
+  if (!end) return
+  d.x=end.clientX
+  d.y=end.clientY
+  if (Math.hypot(d.x-d.startX,d.y-d.startY)>8) d.moved=true
+  if (gameState.settings.washizu && d.moved && Math.abs(d.x-d.startX)>Math.abs(d.y-d.startY)) {
+    const target = handRects.length && hitHand(d.x, Math.max(d.y,handRects[0].y))
+    if (target && target.id!==d.tileId) {
+      const ids=handOrder.slice(), to=ids.indexOf(target.id)
+      ids.splice(ids.indexOf(d.tileId),1)
+      ids.splice(to,0,d.tileId)
+      submitOrder(gameState,ids)
+    }
+    return
+  }
+  if (!gameState.settings.washizu && gameState.mode !== 2 && d.moved && Math.abs(d.x-d.startX)>Math.abs(d.y-d.startY)) {
     const target = hitHand(d.x,d.y)
     if (target && target.id !== d.tileId && target.id !== me.drawnId && d.tileId !== me.drawnId) {
+      if (prefs.sort) toggle('sort')
+      selectedTileId=null
       const at = handOrder.indexOf(target.id)
       handOrder.splice(handOrder.indexOf(d.tileId),1)
       handOrder.splice(at,0,d.tileId)
@@ -2197,6 +2656,7 @@ function render() {
   else if (screen === 'yaku') drawYakuList()
   else if (screen === 'yakuDetail') drawYakuDetail()
   else if (screen === 'assistant') drawAssistant()
+  else if (screen === 'scores') drawScores()
 
   // 拖动中的牌
   if (drag && drag.moved && gameState) {
@@ -2204,10 +2664,15 @@ function render() {
     let tile = (me.hand || []).find(t => t.id === drag.tileId)
     if (!tile) tile = (me.queue || []).find(t => t.id === drag.tileId)
     const L = layout()
-    if (tile) drawTileFace(drag.x - drag.dx, drag.y - drag.dy - 14, L.tw, L.th, tile.t, tile.red, 0, { highlight: true })
+    if (tile) {
+      const x=drag.x-drag.dx,y=drag.y-drag.dy-14
+      drawTileFace(x,y,L.tw,L.th,tile.t,tile.red,0,{highlight:true})
+      if(tile.hidden) markHidden(x,y,L.tw,L.th)
+    }
   }
 
   drawInputModal()
+  Controls.painted(Date.now())
   raf(frame)
 }
 
@@ -2233,7 +2698,11 @@ try {
   if (wx.onShow) {
     wx.onShow(() => {
       visible = true
-      if (screen === 'gameplay' && gamePollAlive) refreshGame()
+      if (screen === 'gameplay' && gamePollAlive && (!gameState || gameState.status!=='end')) {
+        reconnecting=true
+        gameSyncTick=0
+        startGamePolling(true)
+      }
       else if (screen === 'room' && room && roomPollAlive) {
         roomFailCount = 0
         if (pollTimer) clearTimeout(pollTimer)

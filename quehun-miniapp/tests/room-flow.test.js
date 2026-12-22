@@ -248,3 +248,37 @@ test('好友同时续局进入同一房间，原局不被改写，其他人无�
   await Promise.all(['u0','u3'].map(again))
   assert.equal(mock.stores.rooms.get(next).players.length,4)
 })
+
+test('瓦西子仅四人房可开启，房主提醒限频和移出座位',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  for(const mode of [2,3,4]){
+    const {roomId}=(await mock.callAs('u0',{action:'create',mode,settings:{washizu:true}})).data
+    assert.equal(!!mock.stores.rooms.get(roomId).settings.washizu,mode===4)
+    if(mode!==4) continue
+    await mock.callAs('u1',{action:'join',roomId})
+    const cmd={action:'nudge',roomId,target:'u1'}
+    assert.equal((await mock.callAs('u1',cmd)).code,1)
+    assert.equal((await mock.callAs('u0',cmd)).code,0)
+    assert.equal((await mock.callAs('u0',cmd)).code,1)
+    assert.equal((await mock.callAs('u0',{...cmd,action:'removePlayer'})).data.players.length,1)
+  }
+})
+for(const active of [true,false,undefined]) test('投票超时只允许已离线者弃权，心跳不延长房间寿命 '+active,async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const roomId=await startedRoom(mock,2)
+  const room=()=>mock.stores.rooms.get(roomId)
+  const {updatedAt,version}=room()
+  const r=await mock.callAs('u1',{action:'get',roomId,active,trace:true})
+  assert.equal(r.data.players[1].connection,active==null?'unknown':active?'online':'offline')
+  assert.ok(r.timing.serverAt)
+  assert.equal(room().updatedAt,updatedAt)
+  assert.equal(room().version,version)
+  await mock.callAs('u0',{action:'proposeDissolve',roomId})
+  assert.equal((await mock.callAs('u1',{action:'voteDissolve',roomId,startedAt:1,agree:true})).code,1)
+  room().dissolveVote.deadline=Date.now()-1
+  await mock.callAs('u0',{action:'get',roomId})
+  assert.equal(room().status,active===false?'ended':'playing')
+  assert.equal(room().dissolveVote.status,active===false?'approved':'expired')
+})

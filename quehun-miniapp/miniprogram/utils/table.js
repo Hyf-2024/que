@@ -1,44 +1,5 @@
-// 牌桌提示只读取本人手牌及公开牌面，所有数值都不参与裁决。
 const M = require('./mahjong')
-
-function remaining(g, me) {
-  const left = Array(34).fill(4)
-  if (g.mode === 3) left.fill(0, 1, 8)
-  const take = tile => { left[tile.t] = Math.max(0, left[tile.t] - 1) }
-  const pool = g.mode === 2 && me.pool && me.pool.length
-  if (pool) me.pool.forEach(take)
-  else (me.hand || []).concat(me.queue || []).forEach(take)
-  for (const p of g.players) {
-    if (!pool || me.seat !== p.seat) p.discards.forEach(d => { if (!d.called) take(d) })
-    p.melds.forEach(m => m.tiles.forEach(take))
-  }
-  for (const t of g.doraIndicators || []) take({ t })
-  return left
-}
-
-function analyze(g, me, hand) {
-  const melds = me.melds || []
-  const types = M.typesOf(hand)
-  if (hand.length !== 13 - 3 * melds.length) return { waits: [], rows: [], sh: null }
-  const left = remaining(g, me)
-  const owned = M.countsOf(hand.concat(...melds.map(m => m.tiles)))
-  const waits = M.waitsOf(types, melds.length).filter(t => owned[t] < 4 && !(g.mode === 3 && t > 0 && t < 8))
-  const rows = waits.map(t => {
-    const row = { t, left: left[t] }
-    if (g.mode === 2) {
-      // 按普通荣和估计，不预知里宝、赤和牌或其他偶发加番。
-      const sc = M.score({ handTypes: types.concat(t), handTiles: hand.concat({ t }), winTile: t,
-        melds, dealer: g.dealer === me.seat, tsumo: false,
-        ctx: { riichi: true, mode: 2, jikaze: me.jikaze, bakaze: g.round.bakaze,
-          doraIndicators: g.doraIndicators, fantaan: g.settings.fantaan } })
-      Object.assign(row, { han: sc.han, points: sc.payments.ron, enough: sc.han >= g.minHan })
-    }
-    return row
-  })
-  const best = rows.filter(r => r.left).sort((a,b) => b.points-a.points || b.han-a.han)[0]
-  return { waits, rows, best, left: rows.reduce((n,r) => n+r.left,0),
-    sh: waits.length ? 0 : Math.max(1,M.shantenOf(types, melds.length)) }
-}
+const {remaining,analyze} = require('./suggest')
 
 // 自动分组保留实体牌；有听牌时先按一个完整和牌拆出面子，再移除假设的和牌张。
 function groups(hand, wait, meldCount = 0) {

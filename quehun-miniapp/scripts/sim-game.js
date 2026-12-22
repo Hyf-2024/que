@@ -1,11 +1,11 @@
 // 随机机器人整局模拟：用内存数据库驱动 cloudfunctions/game，验证状态机不会卡死。
 // 用法：
 //   node scripts/sim-game.js [mode=4] [局数=3]
-//   mode: 2 | 3 | 4
+//   mode: 2 | 3 | 4 | washizu
 //   AUTO_BUILD=1 时，十七步第二家走“超时自动组牌”分支
 //
 // 这是冒烟/回归脚本（含随机性，不计入 npm test 的确定性用例），
-// 改完云函数裁决逻辑后建议三种模式各跑几局。
+// 改完云函数裁决逻辑后建议四种模式各跑几局。
 
 const path = require('path')
 const { createCloudMock, findTenpaiIds } = require('../tests/helpers/mock-cloud')
@@ -13,6 +13,7 @@ const { createCloudMock, findTenpaiIds } = require('../tests/helpers/mock-cloud'
 const ROOT = path.join(__dirname, '..')
 const MJ = require(path.join(ROOT, 'cloudfunctions', 'game', 'mahjong.js'))
 
+const washizu = process.argv[2]==='washizu'
 const mode = Number(process.argv[2]) || 4
 const gamesRun = Number(process.argv[3]) || 3
 const autoBuildTimeout = process.env.AUTO_BUILD === '1'
@@ -24,12 +25,13 @@ async function playGame(mode) {
   const roomId = 'sim' + Math.floor(Math.random() * 1e9)
   const n = mode === 2 ? 2 : mode === 3 ? 3 : 4
   const players = Array.from({ length: n }, (_, i) => ({ openid: 'u' + i, nickname: '玩家' + i }))
-  mock.seedRoom(roomId, mode, players)
+  mock.seedRoom(roomId, mode, players, {washizu})
   let r = await callAs('u0', {
     action: 'init', roomId, mode, players, minHan: 0, settings: { redFives: true }
   })
   if (r.code !== 0) throw new Error('init 失败：' + r.msg)
   let g = r.data
+  if (washizu && !g.settings.washizu) throw new Error('瓦西子未启用')
   let steps = 0
   const maxSteps = 8000
 
@@ -146,7 +148,7 @@ async function playGame(mode) {
     const g = await playGame(mode)
     scores.push(g.players.map(p => p.score).join('/'))
   }
-  console.log(`MODE ${mode} OK  ${gamesRun} 局最终分数：${scores.join('  |  ')}`)
+  console.log(`MODE ${washizu?'washizu':mode} OK  ${gamesRun} 局最终分数：${scores.join('  |  ')}`)
 })().catch(err => {
   console.error('SIM FAIL mode', mode, err)
   process.exit(1)

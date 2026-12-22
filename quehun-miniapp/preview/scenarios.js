@@ -1,5 +1,5 @@
 // 各页面的模拟数据（仅本地预览用）
-function makeGame(mode, phase) {
+function makeGame(mode, phase, washizu=false) {
   const MJ = require('miniprogram/utils/mahjong.js')
   const n = mode === 2 ? 2 : mode === 3 ? 3 : 4
   let seed = 5381
@@ -58,6 +58,24 @@ function makeGame(mode, phase) {
   for (const p of players) {
     p.handCount -= 3 * p.melds.length
     p.hand.sort((a, b) => Number(a.id === p.drawnId) - Number(b.id === p.drawnId) || a.t - b.t)
+  }
+  if(washizu && mode===4) {
+    g.settings.washizu=true
+    g.version=0
+    g.moveVersion=0
+    const bag=MJ.buildWall(4,true,()=> (seed=seed*16807%2147483647)/2147483647)
+    for(const p of players) {
+      const tiles=bag.splice(0,p.handCount).map(t=>({...t,hidden:t.id%4===1}))
+      if(p.seat===0){
+        p.hand=tiles
+        p.drawnId=tiles[tiles.length-1].id
+        p.canRiichi=false
+      } else {
+        p.visibleHand=tiles.map(t=>t.hidden?null:{t:t.t,red:t.red})
+        delete p.hand
+        delete p.drawnId
+      }
+    }
   }
   return g
 }

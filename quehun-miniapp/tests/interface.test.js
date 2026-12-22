@@ -6,7 +6,7 @@ const path = require('node:path')
 const {createRequire} = require('node:module')
 
 // 运行真实页面事件处理函数，只替换微信接口、网络和画布。
-function launch(mode,phase) {
+function launch(mode,phase,washizu=false) {
   const entry = path.resolve(__dirname,'../miniprogram/game.js')
   const imports = createRequire(entry)
   const handlers = {}, texts = []
@@ -16,7 +16,7 @@ function launch(mode,phase) {
   const wx = new Proxy({getSystemInfoSync:()=>({windowWidth:568,windowHeight:320}),
     createCanvas:()=>({getContext:()=>ctx}),showModal:o=>o.success({confirm:true})},
     {get:(target,k)=>target[k]||(fn=>{handlers[k]=fn})})
-  const env = {wx,console,requestAnimationFrame(){},setTimeout(){},clearTimeout(){},
+  const env = {wx,console,requestAnimationFrame(){},setTimeout(fn,ms){ if(ms===0) fn() },clearTimeout(){},
     require:name=>name.endsWith('game-cloud') ? {
       state:{openid:'u0'},initCloud:async()=>{},getProfile:()=>({nickname:'test'}),
       callGame:()=>Promise.reject(Error('offline')),callRoom:()=>Promise.reject(Error('offline'))
@@ -24,7 +24,7 @@ function launch(mode,phase) {
   const example = {}
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../preview/scenarios.js'),'utf8'),
     {module:example,require:()=>imports('./utils/mahjong')})
-  env.g=example.exports.makeGame(mode,phase)
+  env.g=example.exports.makeGame(mode,phase,washizu)
   env.r=example.exports.makeRoom(mode,true)
   vm.createContext(env)
   const run=code=>vm.runInContext(code,env)
@@ -137,4 +137,40 @@ test('拖动预览不动原始队列，满 13 张可换入换出，撤销恢复�
   assert.equal(run('buildOrder[0]'),b.id)
   tap(210,20)
   assert.equal(run("buildSelection.join(',')"),original)
+})
+
+test('各模式、鸣牌、组牌、弹窗均显示当前计时任务',()=>{
+  for(const mode of [2,3,4]){
+    const {tap,texts}=launch(mode,'play')
+    assert.ok(texts.includes('你出牌'))
+    texts.length=0
+    tap(25,22)
+    assert.ok(texts.includes('你出牌'))
+  }
+  assert.ok(launch(2,'build').texts.includes('组牌'))
+  assert.ok(launch(4,'call').texts.includes('请响应'))
+})
+test('瓦西子允许横向拖入摸牌和一键整理，横拖不触发打牌',()=>{
+  const {run,move,tap,texts}=launch(4,'play',true)
+  const [a,b]=run('[handRects[13],handRects[0]]')
+  move(a.x+4,a.y+30,b.x+6,b.y+30)
+  assert.equal(run('handOrder[0]'),a.id)
+  assert.equal(run('pendingDiscard'),null)
+  tap(422,20)
+  assert.ok(run('displayedHand(g,meOf(g)).every((t,i,a)=>!i||a[i-1].t<=t.t)'))
+  tap(490,55)
+  assert.equal(run('overlay'),'exposed')
+  assert.ok(texts.includes('他人看我'))
+  assert.ok(texts.includes('你出牌'))
+})
+test('十七步锁牌后推荐保留指定实体牌',()=>{
+  const {run,tap}=launch(2,'build')
+  tap(205,292)
+  tap(52,251)
+  const first=run('buildRects.find(r=>r.y>trayY)')
+  tap(first.x+5,first.y+5)
+  assert.equal(run('locks[0]'),first.id)
+  tap(52,251)
+  tap(516,251)
+  assert.ok(run('recommendations.length===3 && recommendations.every(row=>row.hand.some(t=>t.id===locks[0]))'))
 })

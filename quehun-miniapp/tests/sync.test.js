@@ -17,3 +17,9 @@ test('room 和 game 共用相同的空闲解散规则', () => {
   const read = name => fs.readFileSync(path.join(__dirname, '..', 'cloudfunctions', name, 'idle.js'), 'utf8')
   assert.equal(read('room'), read('game'))
 })
+
+test('推荐算法和请求计时在各端保持同步',()=>{
+  const read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8').replace(/\r\n/g,'\n')
+  assert.equal(read('cloudfunctions/game/suggest.js'),read('miniprogram/utils/suggest.js'))
+  assert.equal(read('cloudfunctions/game/perf.js'),read('cloudfunctions/room/perf.js'))
+})

@@ -5,7 +5,7 @@
 <title>雀魂对局助手 · 本地预览</title>
 <style>
   html, body { margin: 0; background: #222; font-family: sans-serif; }
-  #bar { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; color: #ddd; font-size: 12px; background: #111; }
+  #bar { min-height:32px; flex-wrap:wrap; display:flex; align-items: center; gap: 8px; padding: 0 10px; color: #ddd; font-size: 12px; background: #111; }
   #log { display: none }
   #bar a { color: #9cf; margin-right: 6px; }
   #wrap { position: relative; width: 812px; height: 375px; margin: 10px auto; box-shadow: 0 0 0 1px #444; }
@@ -17,8 +17,8 @@
 <div id="bar">
   页面：
   <a href="#home">首页</a><a href="#create">建房</a><a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
-  <a href="#game-4">四人打牌</a><a href="#game-4-call">四人鸣牌</a><a href="#game-3">三人</a><a href="#game-2-build">组牌</a><a href="#game-2">十七步</a><a href="#end">结算</a><a href="#yaku">番型</a>
-  <a href="?small#home">小屏</a><a href="?#home">标准</a><a href="#game-4-guide">可做番型</a><a href="#game-4-river">牌河</a><a href="#game-4-hint">听牌</a><a href="#game-2-build-auto">预估</a><a href="#game-4-menu">菜单</a><span id="log"></span>
+  <a href="#game-washizu">瓦西子</a><a href="#game-4">四人打牌</a><a href="#game-4-call">四人鸣牌</a><a href="#game-3">三人</a><a href="#game-2-build">组牌</a><a href="#game-2">十七步</a><a href="#end">结算</a><a href="#yaku">番型</a>
+  <a href="?small#home">小屏</a><a href="?#home">标准</a><a href="#game-4-guide">可做番型</a><a href="#game-4-river">牌河</a><a href="#game-4-hint">听牌</a><a href="#game-2-build-auto">预估</a><a href="#game-4-menu">菜单</a><a href="#game-2-build-suggest">推荐</a><a href="#game-4-quick">快捷</a><a href="#game-4-urgent">3秒</a><a href="?safe#game-4">安全区</a><span id="log"></span>
 </div>
 <div id="wrap"><canvas id="cv" width="812" height="375"></canvas><div id="toast"></div></div>
 
@@ -39,7 +39,8 @@ const handlers = {}
 let toastTimer = null, previewGame = null
 window.wx = {
   previewOnly: true,
-  getSystemInfoSync: () => ({ windowWidth: width, windowHeight: height, pixelRatio: 2 }),
+  getSystemInfoSync: () => ({ windowWidth: width, windowHeight: height, pixelRatio: 2,safeArea:location.search.includes('safe')?{left:46,right:766,top:0,bottom:354}:undefined }),
+  getMenuButtonBoundingClientRect:()=>location.search.includes('safe')?{left:715,top:8,height:30}:null,
   createCanvas: () => cv,
   onTouchStart: f => { handlers.start = f }, onTouchMove: f => { handlers.move = f }, onTouchEnd: f => { handlers.end = f },
   onKeyboardInput: f => { handlers.kinput = f }, onKeyboardConfirm: f => { handlers.kconfirm = f }, onKeyboardComplete: () => {},
@@ -58,13 +59,19 @@ window.wx = {
       if (name === 'room') {
         if (data.action === 'rematch') result = {code:0, data:{roomId:'r1'}}
         else if (data.action === 'whoami') result = { code: 0, data: { openid: 'u0' } }
-        else if (data.action === 'get') result = { code: 0, data: S.makeRoom(4, location.hash === '#room-play') }
+        else if (data.action === 'get') result = { code: 0, data: S.makeRoom(location.hash.includes('-2')?2:location.hash.includes('-3')?3:4, location.hash !== '#room') }
         else result = { code: 0, data: { roomId: 'r1', roomNo: '385721' } }
       } else {
         const h = location.hash
         const mode = h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4
         const phase = h.includes('build') ? 'build' : h.includes('call') ? 'call' : h.includes('end') ? 'end' : 'play'
-        result = { code: 0, data: previewGame || (previewGame = S.makeGame(mode, phase)) }
+        result = { code: 0, data: previewGame || (previewGame = S.makeGame(mode, phase,h.includes('washizu'))) }
+        if(data.action==='reorder') {
+          const p=previewGame.players[0]
+          p.hand=data.ids.map(id=>p.hand.find(t=>t.id===id))
+          previewGame.version++
+        }
+        if(h.includes('urgent')) result.data.autoDeadline=Date.now()+3000
       }
       document.getElementById('log').textContent = '  云调用: ' + name + ' ' + JSON.stringify(data).slice(0, 80)
       return Promise.resolve({ result })
@@ -86,6 +93,11 @@ else if (h === '#yaku') app.setScreen('yaku')
 else if (h.startsWith('#game') || h === '#end') {
   app.setRoom(require('preview/scenarios.js').makeRoom(h.includes('-2') ? 2 : h.includes('-3') ? 3 : 4, true))
   app.enterGame()
+  for(const key of ['quick','details','diagnose','exposed']) if(h.includes(key)) setTimeout(()=>app.openPanel(key),220)
+  if(h.includes('suggest')) setTimeout(()=>{
+    const e={changedTouches:[{clientX:width-56,clientY:height-68}]}
+    handlers.start(e);handlers.end(e)
+  },200)
   if(h.includes('hint')) setTimeout(()=>app.selectDraw(), 200)
   if(h.includes('auto')) setTimeout(()=>{
     const e={changedTouches:[{clientX:width/2-71,clientY:height-26}]}

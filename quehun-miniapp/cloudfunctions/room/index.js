@@ -57,6 +57,7 @@ const fail = msg => ({ code: 1, msg })
 function sanitizeSettings(input, mode) {
   const s = defaultSettings(mode)
   if (!input || typeof input !== 'object') return s
+  if (mode === 4 && input.washizu === true) s.washizu = true
   if (ROUNDS.indexOf(input.rounds) >= 0) s.rounds = input.rounds
   if (POINTS.indexOf(Number(input.initialPoints)) >= 0) s.initialPoints = Number(input.initialPoints)
   if (POINTS.indexOf(Number(input.returnPoints)) >= 0) s.returnPoints = Number(input.returnPoints)
@@ -88,9 +89,9 @@ async function genRoomNo() {
   throw new Error('房间号生成失败，请重试')
 }
 
-const { expire } = require('./idle')
+const { expire, VOTE, presence } = require('./idle')
 async function findRoom(event) {
-  return expire(db, await lookupRoom(event))
+  return measure('read',async()=>expire(db, await lookupRoom(event)))
 }
 
 async function lookupRoom(event) {
@@ -112,6 +113,8 @@ function publicRoom(room) {
   const view = Object.assign({}, room, { roomId: room._id })
   delete view.roster
   delete view.rematchId
+  view.players=room.players.map(p=>Object.assign({},p,{connection:presence(room,p)}))
+  for(let i=0;i<4;i++) delete view['seen'+i]
   return view
 }
 
@@ -138,7 +141,13 @@ async function create(event, openid) {
 }
 
 // 所有基于旧快照生成的房间修改都要校验版本，避免同时加入或投票时覆盖。
-async function commitRoom(room, change) {
+function commitRoom(room, change) {
+  if (change && change.data.dissolveVote && db.command.set) {
+    change.data.dissolveVote=db.command.set(change.data.dissolveVote)
+  }
+  return measure('write',()=>writeRoom(room,change))
+}
+async function writeRoom(room, change) {
   const version = room.version || 0
   if (change && Number.isInteger(room.version) && room.status === 'waiting') {
     const data = Object.assign({}, change.data, { version: version + 1 })
@@ -290,9 +299,38 @@ async function start(event, openid) {
   return ok(Object.assign(publicRoom(room), { status: 'playing', version: (room.version || 0) + 1, updatedAt: Date.now() }))
 }
 
-async function get(event) {
+async function manage(event,openid) {
+  const r=await findRoom(event)
+  if (!r || r.status!=='waiting' || r.ownerOpenid!==openid) return fail('仅等待中的房主可管理座位')
+  const target=r.players.find(p=>p.openid===event.target && p.openid!==openid)
+  if (!target) return fail('该玩家已不在房间')
+  const now=Date.now()
+  if(event.action==='removePlayer') {
+    const players=r.players.filter(p=>p!==target).map((p,seat)=>Object.assign({},p,{seat}))
+    await commitRoom(r,{data:{players,updatedAt:now}})
+  } else {
+    if(target.ready) return fail('对方已准备')
+    if(r.nudge && now-r.nudge.at<10000) return fail('请稍后再提醒')
+    await commitRoom(r,{data:{nudge:{at:now,target:target.openid},updatedAt:now}})
+  }
+  return ok(publicRoom(await findRoom(event)))
+}
+
+async function get(event,openid) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在或已结束')
+  const player=room.players.find(p=>p.openid===openid)
+  if (player && room.status!=='ended' && (event.active===true || event.active===false)) {
+    const key='seen'+player.seat, last=room[key], now=Date.now()
+    const away=!event.active
+    if(!last || last.id!==openid || !!last.away!==away || now-last.at>=10000) {
+      const mark={id:openid,at:now,away}
+      const cond={_id:room._id,status:room.status}
+      if (Number.isInteger(room.version)) cond.version=room.version
+      const written=await measure('write',()=>rooms.where(cond).update({data:{[key]:mark}}))
+      if(written.stats && written.stats.updated) room[key]=mark
+    }
+  }
   return ok(publicRoom(room))
 }
 
@@ -359,7 +397,7 @@ async function proposeDissolve(event, openid) {
     status: 'open',
     by: openid,
     startedAt: now,
-    deadline: 0,
+    deadline: now + VOTE,
     votes
   }
   const patched = Object.assign({}, room, { dissolveVote, updatedAt: now })
@@ -386,7 +424,16 @@ async function proposeDissolve(event, openid) {
   return ok(publicRoom(fresh))
 }
 
-async function voteDissolve(event, openid) {
+async function voteDissolve(event, openid, retries = 2) {
+  try {
+    return await castVote(event,openid)
+  } catch (e) {
+    if (retries>0 && event.startedAt!=null && e.message==='房间已更新，请刷新后重试')
+      return voteDissolve(event,openid,retries-1)
+    throw e
+  }
+}
+async function castVote(event,openid) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在')
   if (!room.players.some(p => p.openid === openid)) return fail('你不在该房间中')
@@ -394,6 +441,8 @@ async function voteDissolve(event, openid) {
   const vote = room.dissolveVote
   if (!vote || vote.status !== 'open') return fail('当前没有进行中的解散投票')
 
+  if (event.startedAt!=null && event.startedAt!==vote.startedAt) return fail('该投票已结束')
+  if (vote.votes[openid]!=null) return ok(publicRoom(room))
   const agree = event.agree !== false
   const votes = Object.assign({}, vote.votes, { [openid]: agree })
   const now = Date.now()
@@ -435,7 +484,8 @@ async function cancelDissolve(event, openid) {
   return ok(publicRoom(await findRoom({ roomId: room._id })))
 }
 
-exports.main = async event => {
+const {measure,instrument}=require('./perf')
+async function main(event) {
   let action = ''
   try {
     if (initError) {
@@ -467,8 +517,11 @@ exports.main = async event => {
         return await voteDissolve(event, OPENID)
       case 'cancelDissolve':
         return await cancelDissolve(event, OPENID)
+      case 'removePlayer':
+      case 'nudge':
+        return await manage(event,OPENID)
       case 'get':
-        return await get(event)
+        return await get(event,OPENID)
       default:
         return fail('未知操作：' + action)
     }
@@ -479,3 +532,4 @@ exports.main = async event => {
     return fail(detail.slice(0, 300))
   }
 }
+exports.main=instrument(main)

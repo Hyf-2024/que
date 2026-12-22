@@ -1,4 +1,4 @@
-// 牌局云函数：三人 / 四人 / 双人十七步，所有牌局状态由服务器裁决
+// 牌局云函数：瓦西子 / 三人 / 四人 / 双人十七步，所有牌局状态由服务器裁决
 const cloud = require('wx-server-sdk')
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 
@@ -11,6 +11,29 @@ const { expire, IDLE } = require('./idle')
 let gameViews = null
 try { gameViews = db.collection('gameViews') } catch (err) { gameViews = null }
 const M = require('./mahjong')
+const { randomInt } = require('crypto')
+
+// 每类独立抽出一张不透明牌，红五与其他牌的概率一致。牌池没有摸牌顺序。
+function prepareBag(tiles) {
+  const groups = Array.from({length:34},()=>[])
+  for (const tile of tiles) {
+    tile.hidden = false
+    groups[tile.t].push(tile)
+  }
+  for (const group of groups) group[randomInt(group.length)].hidden = true
+}
+function takeTile(g) {
+  const pool = g.wall
+  if (!g.settings.washizu) return pool.shift()
+  const i = randomInt(pool.length)
+  const tile = pool[i]
+  pool[i] = pool[pool.length-1]
+  pool.pop()
+  return tile
+}
+function moveVersion(g) {
+  return g.moveVersion == null ? g.version || 0 : g.moveVersion
+}
 
 let collectionReady = false
 async function ensureCollection() {
@@ -66,7 +89,11 @@ function firstTurn(g, p) {
   return g.mode !== 2 && !p.discards.length && g.players.every(q => !q.melds.length)
 }
 
-function tsumoCheck(g, p) {
+function whyDenied(g, sc) {
+  if(!sc.yaku.some(y=>y.name!=='宝牌')) return '无役，宝牌不能单独和牌'
+  return sc.han<g.minHan ? '仅 '+sc.han+' 番，需 '+g.minHan+' 番' : ''
+}
+function tsumoCheck(g, p, info) {
   if (g.mode === 2) return null
   const drawn = p.hand.find(t => t.id === p.drawnId)
   if (!drawn) return null
@@ -87,15 +114,19 @@ function tsumoCheck(g, p) {
     dealer: isDealer(g, p.seat),
     tsumo: true
   })
-  if (!sc.yaku.some(y => y.name !== '宝牌') || sc.han < g.minHan) return null
-  return sc
+  const reason=whyDenied(g,sc)
+  if (info && reason) info.noWin=reason
+  return reason ? null : sc
 }
 
 // 对某玩家，能否荣和指定牌
-function ronCheck(g, p, tile, ctxExtra) {
-  if (p.furiten || p.tempFuriten) return null
+function ronCheck(g, p, tile, ctxExtra, explain=false) {
   const types = M.typesOf(p.hand).concat([tile.t])
   if (!M.isWin(types, p.melds.length)) return null
+  if (p.furiten || p.tempFuriten) {
+    if(explain) p.noWin=furitenReason(p)
+    return null
+  }
   const sc = M.score({
     handTypes: types, handTiles: p.hand.concat(tile),
     melds: p.melds,
@@ -109,17 +140,23 @@ function ronCheck(g, p, tile, ctxExtra) {
     dealer: isDealer(g, p.seat),
     tsumo: false
   })
-  if (!sc.yaku.some(y => y.name !== '宝牌') || sc.han < g.minHan) return null
-  return sc
+  const reason=whyDenied(g,sc)
+  if (explain && reason) p.noWin=reason
+  return reason ? null : sc
 }
 
 // 打出一张牌后，其他玩家可执行的鸣牌
+function furitenReason(p) {
+  if (p.furiten) return '振听 · 自己打过待牌'
+  if (p.tempFuriten) return p.riichi?'振听 · 立直后放过荣和':'同巡振听 · 下次摸牌解除'
+  return ''
+}
 function callOptions(g, discard) {
   const opts = {}
   g.players.forEach(p => {
     if (p.seat === discard.seat) return
     const o = {}
-    const rc = ronCheck(g, p, discard.tile)
+    const rc = ronCheck(g, p, discard.tile, null, true)
     if (rc) o.ron = true
     if (g.mode !== 2 && !p.riichi && g.wall.length) {
       const types = M.typesOf(p.hand)
@@ -262,6 +299,7 @@ function dealRound(g) {
   const players = g.players
   players.forEach((p, i) => {
     p.hand = []
+    p.orderVersion = 0
     p.pool = []
     p.queue = []
     p.melds = []
@@ -272,6 +310,7 @@ function dealRound(g) {
     p.furiten = false
     p.tempFuriten = false
     p.rinshan = false
+    p.noWin = ''
     p.buildDone = false
     p.drawnId = null
   })
@@ -298,17 +337,23 @@ function dealRound(g) {
     return
   }
 
-  players.forEach(p => { p.hand = wall.splice(0, 13) })
-  // 王牌中前四张用于岭上，后十张为五对表、里指示牌。
-  g.deadWall = wall.splice(-14)
-  g.kanCount = 0
   g.wall = wall
+  if (g.settings.washizu) {
+    prepareBag(wall)
+    players.forEach(p => { p.hand = Array.from({length:13},()=>takeTile(g)) })
+    // 随机留出 14 张，维持四麻流局张数和宝牌规则。杠后仍从公共池随机补摸。
+    g.deadWall = Array.from({length:14},()=>takeTile(g))
+  } else {
+    players.forEach(p => { p.hand = wall.splice(0, 13) })
+    g.deadWall = wall.splice(-14)
+  }
+  g.kanCount = 0
   g.doraIndicators = [g.deadWall[4].t]
   g.uraIndicators = [g.deadWall[5].t]
   g.turn = g.dealer
   // 庄家先摸一张
   const d = players[g.dealer]
-  const first = wall.splice(0, 1)[0]
+  const first = takeTile(g)
   d.hand.push(first)
   d.drawnId = first.id
   g.phase = 'play'
@@ -330,7 +375,7 @@ function advanceTurn(g) {
   if (!g.wall.length) return settle(g, 'ryuukyoku', [])
   g.turn = (g.turn + 1) % n
   const p = g.players[g.turn]
-  const drawn = g.wall.splice(0, 1)[0]
+  const drawn = takeTile(g)
   if (!p.riichi) p.tempFuriten = false
   p.hand.push(drawn)
   p.drawnId = drawn.id
@@ -394,8 +439,9 @@ function concealedKans(g, p) {
 
 function drawRinshan(g, p) {
   if (!canKan(g)) throw new Error('没有可用的岭上牌')
-  const tile = g.deadWall[g.kanCount]
-  g.deadWall[g.kanCount++] = g.wall.pop()
+  const tile = g.settings.washizu ? takeTile(g) : g.deadWall[g.kanCount]
+  if (!g.settings.washizu) g.deadWall[g.kanCount] = g.wall.pop()
+  g.kanCount++
   p.hand.push(tile)
   p.drawnId = tile.id
   p.rinshan = true
@@ -492,6 +538,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
     const waits = M.waitsOf(M.typesOf(me.hand), me.melds.length)
     if (me.discards.some(d => waits.indexOf(d.t) >= 0)) me.furiten = true
   }
+  g.players.forEach(p=>{p.noWin=''})
   g.recentSeat = me.seat
   g.lastDiscard = { seat: me.seat, tile }
   g.discardCount += 1
@@ -604,7 +651,8 @@ function publicView(g, openid) {
     wallCount: g.mode === 2 ? 0 : g.wall.length,
     doraIndicators: g.doraIndicators,
     minHan: g.minHan,
-    settings: { fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime },
+    moveVersion: moveVersion(g),
+    settings: { washizu: !!g.settings.washizu, fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime, buildTime:g.settings.buildTime },
     lastDiscard: g.lastDiscard ? { seat: g.lastDiscard.seat, tile: g.lastDiscard.tile } : null,
     meSeat: me ? me.seat : null,
     buildDeadline: g.buildDeadline || 0,
@@ -631,7 +679,19 @@ function publicView(g, openid) {
   }
   if (me) {
     const mine = view.players.find(p => p.seat === me.seat)
-    mine.hand = me.hand.map(t => ({ id: t.id, t: t.t, red: !!t.red })).sort((a, b) => Number(a.id === me.drawnId) - Number(b.id === me.drawnId) || a.t - b.t || a.id - b.id)
+    mine.hand = me.hand.map(t => ({ id: t.id, t: t.t, red: !!t.red }))
+    if (g.settings.washizu) {
+      for (const p of g.players) {
+        if (p === me) {
+          mine.hand.forEach((tile,i) => { tile.hidden = !!p.hand[i].hidden })
+          continue
+        }
+        // 编号本身可推断牌值。暗牌只发空位，明牌也不发送实体编号。
+        view.players[p.seat].visibleHand = p.hand.map(t => t.hidden ? null : {t:t.t,red:!!t.red})
+      }
+    } else {
+      mine.hand.sort((a, b) => Number(a.id === me.drawnId) - Number(b.id === me.drawnId) || a.t - b.t || a.id - b.id)
+    }
     mine.pool = me.pool.map(t => ({ id: t.id, t: t.t, red: !!t.red }))
     mine.queue = me.queue.map(t => ({ id: t.id, t: t.t, red: !!t.red }))
     mine.drawnId = me.drawnId == null ? null : me.drawnId
@@ -640,7 +700,10 @@ function publicView(g, openid) {
     const myTurn = g.phase === 'play' && g.turn === me.seat
     mine.canRiichi = g.mode !== 2 && myTurn && me.melds.every(m => m.type === 'ankan') && !me.riichi && me.score >= 1000 &&
       me.hand.some(tile => M.isTenpai(me.hand.filter(x => x.id !== tile.id), me.melds))
-    mine.tsumo = myTurn ? tsumoCheck(g, me) : null
+    mine.furitenReason=furitenReason(me)
+    mine.noWin=me.noWin || ''
+    mine.tsumo = myTurn ? tsumoCheck(g, me, mine) : null
+    if(mine.tsumo) mine.noWin=''
     mine.rinshan = me.rinshan
     mine.ankan = myTurn ? concealedKans(g, me) : []
     mine.kakan = myTurn && canKan(g) && me.drawnId != null && !me.riichi ? M.kakanOptions(me.hand, me.melds).map(m => ({ meldIndex: me.melds.indexOf(m), tiles: m.tiles.map(t => t.t), from: m.from })) : []
@@ -666,7 +729,8 @@ async function findGame(roomId) {
   return (await games.where({ _id: 'g_' + roomId }).limit(1).get()).data[0] || null
 }
 
-async function publishViews(g) {
+function publishViews(g) { return measure('publish',()=>writeViews(g)) }
+async function writeViews(g) {
   if (!gameViews) return
   try {
     await Promise.all(g.players.map(async p => {
@@ -691,11 +755,12 @@ async function publishViews(g) {
   }
 }
 
-async function saveGame(g, human = true) {
+async function saveGame(g, human = true, orderOnly = false) {
   // 动作落库时同时启动计时，避免下一次轮询仅为计时而改变版本。
   if (g.status === 'playing' && g.phase !== 'build' && g.autoSig !== autoSig(g)) maybeAutoAct(g)
   const hasVersion = Number.isInteger(g.version)
   const version = g.version || 0
+  g.moveVersion = orderOnly ? moveVersion(g) : version + 1
   g.version = version + 1
   g.lastHumanAt = human ? Date.now() : (g.lastHumanAt || g.updatedAt || g.createdAt)
   g.updatedAt = Date.now()
@@ -706,11 +771,11 @@ async function saveGame(g, human = true) {
     for (const key of ['round', 'lastDiscard', 'callWindow', 'result', 'previous']) {
       if (data[key]) data[key] = db.command.set(data[key])
     }
-    const result = await games.where({ _id: g._id, version, status: 'playing' }).update({ data })
+    const result = await measure('write',()=>games.where({ _id: g._id, version, status: 'playing' }).update({ data }))
     if (!result.stats || result.stats.updated !== 1) throw new Error('牌局已更新，请刷新后重试')
     return publishViews(g)
   }
-  await db.runTransaction(async tx => {
+  await measure('write',()=>db.runTransaction(async tx => {
     const ref = tx.collection('games').doc(g._id)
     const current = (await ref.get()).data
     if (!current || current.status === 'end' || (current.version || 0) !== version) {
@@ -724,7 +789,7 @@ async function saveGame(g, human = true) {
         version: (snapshot.version || 0) + 1 } })
     }
     await ref.set({ data })
-  })
+  }))
   await publishViews(g)
 }
 
@@ -743,7 +808,10 @@ function advanceExpired(g) {
   if (Date.now() < g.buildDeadline) return false
   for (const p of g.players) {
     if (p.buildDone) continue
-    const hand = M.pickTenpai(p.pool)
+    const search = require('./suggest').search(g, Object.assign({},p,{jikaze: jikazeOf(g,p.seat)}))
+    search.advance(45)
+    const candidate = search.results()[0]
+    const hand = candidate ? candidate.hand : M.pickTenpai(p.pool)
     if (!hand) {
       settle(g, 'ryuukyoku', [])
       return true
@@ -776,7 +844,8 @@ async function sweep() {
   return ok({ checked: active.data.length })
 }
 
-exports.main = async event => {
+const {measure,instrument}=require('./perf')
+async function main(event, retries = 3) {
   const { OPENID } = cloud.getWXContext()
   const action = event.action
   if (!OPENID && event.Type === 'Timer' && event.TriggerName === 'friendRoomClock') return sweep()
@@ -786,11 +855,11 @@ exports.main = async event => {
     if (action === 'init') {
       const roomId = String(event.roomId || '')
       if (!roomId) return fail('缺少房间参数')
-      const [raw, exist] = await Promise.all([rooms.doc(roomId).get(),
+      const [raw, exist] = await measure('read',()=>Promise.all([rooms.doc(roomId).get(),
         findGame(roomId).catch(async err => {
           await ensureCollection()
           return findGame(roomId)
-        })])
+        })]))
       const room = await expire(db, raw.data)
       if (!room || room.status !== 'playing') return fail('房间不存在或未开局')
       if (!room.players.some(p => p.openid === OPENID)) return fail('你不在该房间中')
@@ -805,6 +874,7 @@ exports.main = async event => {
         inputSettings,
         { thinkTime: Number(inputSettings.thinkTime) >= 0 ? Number(inputSettings.thinkTime) : 5 }
       )
+      settings.washizu = mode === 4 && inputSettings.washizu === true
       const players = room.players.map((p, i) => newPlayer(p, i, settings.initialPoints))
       if (players.length !== seatCount(mode)) return fail('人数与模式不符')
 
@@ -840,7 +910,7 @@ exports.main = async event => {
       const data = clone(g)
       delete data._id
       try {
-        await games.add({ data: Object.assign({ _id: g._id }, data) })
+        await measure('write',()=>games.add({ data: Object.assign({ _id: g._id }, data) }))
         await publishViews(g)
       } catch (err) {
         // 已被其他玩家抢先创建：以已有牌局为准
@@ -851,7 +921,7 @@ exports.main = async event => {
       return ok(publicView(g, OPENID))
     }
 
-    const g = await findGame(String(event.roomId || ''))
+    const g = await measure('read',()=>findGame(String(event.roomId || '')))
     if (!g) return fail('对局不存在')
     const me = g.players.find(p => p.openid === OPENID)
     if (!me) return fail('你不在该对局中')
@@ -859,7 +929,10 @@ exports.main = async event => {
       const r = await expire(db, (await rooms.doc(g.roomId).get()).data)
       if (!r || r.status === 'ended') return ok(publicView(await findGame(g.roomId), OPENID))
     }
-    if (action !== 'get' && event.expectedVersion != null && event.expectedVersion !== (g.version || 0)) {
+    // 理牌也要同步，但其他座位的理牌不会让原本有效的出牌和鸣牌失效。
+    if (action !== 'get' && event.expectedVersion != null &&
+        (!Number.isInteger(event.expectedVersion) || event.expectedVersion < moveVersion(g) ||
+         event.expectedVersion > (g.version || 0))) {
       return fail('牌局已更新，请刷新后重试')
     }
 
@@ -874,6 +947,20 @@ exports.main = async event => {
     }
     if (action === 'get') return ok(publicView(g, OPENID))
     if (g.status === 'end') return fail('对局已结束')
+    if (action === 'reorder') {
+      if (!g.settings.washizu || !['play','call'].includes(g.phase)) return fail('当前不能理牌')
+      if (!Number.isInteger(event.expectedVersion) || event.expectedVersion < (me.orderVersion || 0))
+        return fail('手牌已更新，请重试')
+      const ids = event.ids
+      const hand = new Map(me.hand.map(t=>[t.id,t]))
+      if (!Array.isArray(ids) || ids.length !== hand.size || new Set(ids).size !== hand.size ||
+          !ids.every(id=>hand.has(id))) return fail('手牌顺序无效')
+      if (ids.every((id,i)=>id===me.hand[i].id)) return ok(publicView(g, OPENID))
+      me.hand = ids.map(id=>hand.get(id))
+      me.orderVersion = g.version + 1
+      await saveGame(g,true,true)
+      return ok(publicView(g, OPENID))
+    }
 
     // ---------- 十七步组牌 ----------
     if (action === 'build') {
@@ -894,7 +981,7 @@ exports.main = async event => {
         g.players.forEach(p => { p.riichi = true })
         log(g, { type: 'buildDone' })
       }
-      await saveGame(g)
+      await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
 
@@ -905,7 +992,7 @@ exports.main = async event => {
       const err = applyDiscard(g, me.seat, tileId, wantRiichi)
       if (err) return fail(err)
       me.hosting = false
-      await saveGame(g)
+      await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
 
@@ -917,7 +1004,7 @@ exports.main = async event => {
       me.hosting = false
       log(g, { type: 'tsumo', seat: me.seat, han: sc.han })
       settle(g, 'tsumo', [{ player: me, score: sc }], {})
-      await saveGame(g)
+      await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
 
@@ -965,7 +1052,7 @@ exports.main = async event => {
       } else {
         drawRinshan(g, me)
       }
-      await saveGame(g)
+      await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
 
@@ -1012,7 +1099,7 @@ exports.main = async event => {
         }
       }
       resolveWindow(g)
-      await saveGame(g)
+      await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
 
@@ -1020,13 +1107,16 @@ exports.main = async event => {
     if (action === 'next') {
       if (g.phase !== 'end') return fail('本局尚未结束')
       nextRound(g)
-      await saveGame(g)
+      await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
 
     return fail('未知操作：' + action)
   } catch (err) {
+    if (err.message === '牌局已更新，请刷新后重试' && retries > 0 && Number.isInteger(event.expectedVersion))
+      return main(event, retries - 1)
     if (err.message !== '牌局已更新，请刷新后重试') console.error('[game]', action, err)
     return fail(err.message || '服务异常，请稍后重试')
   }
 }
+exports.main=instrument(main)

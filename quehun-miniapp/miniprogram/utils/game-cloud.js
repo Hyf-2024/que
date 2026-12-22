@@ -173,6 +173,16 @@ function canFallback(err) {
   return /601034|没有权限|未开通云开发|请先开通云开发/.test(msg)
 }
 
+const Controls = require('./controls')
+function dispatch(name,data) {
+  const start=Date.now()
+  const trace=['ready','start','init','discard','build','get'].includes(data.action)
+  return wx.cloud.callFunction({name,data:Object.assign({},data,{trace})}).then(res=>{
+    if(trace) Controls.record(data.action,start,res.result && res.result.timing)
+    return res
+  })
+}
+
 function callRoom(data, silent) {
   return new Promise((resolve, reject) => {
     if (state.localMode || !wx.cloud) {
@@ -180,10 +190,7 @@ function callRoom(data, silent) {
       localCall(data).then(resolve, reject)
       return
     }
-    wx.cloud.callFunction({
-      name: 'room',
-      data
-    }).then(res => {
+    dispatch('room',data).then(res => {
       const result = res.result || {}
       if (result.code === 0) {
         resolve(result.data)
@@ -215,10 +222,7 @@ function callGame(data, silent) {
       reject(new Error('对局需要云开发，请先开通并连接云环境'))
       return
     }
-    wx.cloud.callFunction({
-      name: 'game',
-      data
-    }).then(res => {
+    dispatch('game',data).then(res => {
       const result = res.result || {}
       if (result.code === 0) resolve(result.data)
       else {

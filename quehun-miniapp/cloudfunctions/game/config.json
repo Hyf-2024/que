@@ -1,5 +1,5 @@
 {
   "triggers": [
-    { "name": "friendRoomClock", "type": "timer", "config": "*/10 * * * * * *" }
+    { "name": "friendRoomClock", "type": "timer", "config": "*/30 * * * * * *" }
   ]
 }
