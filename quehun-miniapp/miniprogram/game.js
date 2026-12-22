@@ -810,6 +810,10 @@ function startPolling(roomId) {
 
 function act(data, onDone) {
   if (busy) return
+  if (state.localMode && data.action==='start' && room && room.players.some(p=>p.isBot)) {
+    wx.showModal({title:'本地演示模式',content:'这里可以试选人机难度。请先连接微信云开发并部署 room 和 game 云函数，再创建房间开局。',showCancel:false})
+    return
+  }
   busy = true
   roomPending = data.action
   callRoom(data).then(result => {
@@ -1003,6 +1007,35 @@ function drawCreate() {
   })
 }
 
+const botLevels = ['easy','normal','hard']
+function botLabel(level) {
+  return ({easy:'简单',normal:'普通',hard:'困难'})[level] || '普通'
+}
+function configureBot(seat, p) {
+  if (busy || !room || room.status !== 'waiting' || room.ownerOpenid !== state.openid) return
+  if (!wx.showActionSheet) return wx.showToast({title:'当前环境不支持选择难度',icon:'none'})
+  const roomId = room.roomId
+  const current = p && (p.difficulty || 'normal')
+  const itemList = botLevels.map(k=>botLabel(k)+(k===current?'（当前）':''))
+  if (p) itemList.push('移除人机')
+  const stillHere = () => screen==='room' && room && room.roomId===roomId &&
+    room.status==='waiting' && room.ownerOpenid===state.openid
+  wx.showActionSheet({
+    itemList,
+    success: async ({tapIndex}) => {
+      if (!stillHere()) return
+      const difficulty = botLevels[tapIndex]
+      if (difficulty && difficulty!==current) {
+        act(p ? {action:'setBotLevel',roomId,target:p.openid,difficulty}
+              : {action:'addBot',roomId,seat,difficulty})
+      } else if (p && tapIndex===botLevels.length &&
+          await confirmModal('移除人机','确定移除'+p.nickname+'，给好友腾出座位吗？','移除') && stillHere()) {
+        act({action:'removePlayer',roomId,target:p.openid})
+      }
+    }
+  })
+}
+
 function manageSeat(p) {
   if(!room || !wx.showActionSheet) return
   const id=room.roomId
@@ -1082,19 +1115,31 @@ function drawRoom() {
       roundRect(x, seatsTop, seatW, seatH, 10)
       ctx.fill()
       if (p) {
-        const tag = p.openid === room.ownerOpenid ? '房主' : ''
         const name = (p.openid === openid ? '你 · ' : '') + (p.nickname || '雀士')
         fitText(name, x + seatW / 2, seatsTop + 20, seatW - 10, 14, C.text, 'center', 'bold')
         let st = p.openid === room.ownerOpenid ? '房主' : (p.ready ? '已准备' : '未准备')
         if (p.openid === room.ownerOpenid && p.ready) st = '房主 · 已准备'
-        if(p.connection==='offline') st+=' · 离线'
+        if(p.isBot) st=botLabel(p.difficulty)+' · 已准备'
+        else if(p.connection==='offline') st+=' · 离线'
         else if(p.connection==='online') st+=' · 在线'
         if(isOwner && p.openid!==openid && room.status==='waiting') {
-          st+='  ›'
-          pushRegion(x,seatsTop,seatW,seatH,()=>manageSeat(p))
+          st = p.isBot ? botLabel(p.difficulty) + ' · 设置难度' : st + '  ›'
+          pushRegion(x,seatsTop,seatW,seatH,()=>p.isBot
+            ? configureBot(i,p)
+            : manageSeat(p))
         }
         drawText(st, x + seatW / 2, seatsTop + 42, 11, p.ready || p.openid === room.ownerOpenid ? C.accent : C.sub, 'center')
       } else {
+        const canAdd = isOwner && room.status === 'waiting'
+        if (canAdd) {
+          ctx.strokeStyle = '#72b9b8'
+          ctx.lineWidth = 1
+          ctx.stroke()
+          drawText('＋ 添加人机', x + seatW / 2, seatsTop + 21, 14, C.accent, 'center', 'bold')
+          drawText('或等待好友加入', x + seatW / 2, seatsTop + 42, 12, C.sub, 'center')
+          pushRegion(x, seatsTop, seatW, seatH, () => configureBot(i))
+          continue
+        }
         drawText('空位 ' + (i + 1), x + seatW / 2, seatsTop + 24, 13, C.sub, 'center')
         drawText('等待加入', x + seatW / 2, seatsTop + 43, 11, C.sub, 'center')
       }
@@ -1153,7 +1198,7 @@ function drawRoom() {
     })
     const allReady = players.length === room.mode && players.every(p => p.openid === room.ownerOpenid || p.ready)
     const tip = players.length < room.mode
-      ? '还差 ' + (room.mode - players.length) + ' 人，邀请好友加入'
+      ? '还差 ' + (room.mode - players.length) + (isOwner ? ' 人，点空位添加人机或邀请好友' : ' 人，等待好友加入')
       : (allReady ? '全员已准备' + (isOwner ? '，点击「开始对局」' : '，等待房主开始') : '等待其他玩家准备…')
     drawText(tip, W / 2, by + 64, 12, allReady ? C.accent : C.sub, 'center')
   })
@@ -1227,7 +1272,7 @@ function drawDetails(g) {
   g.players.forEach((p,i)=>{
     const y=106+i*h
     const member=room.players.find(m=>m.seat===p.seat)
-    const state=p.hosting?'托管':!member?'':member.connection==='offline'?'离线':member.connection==='online'?'在线':'连接待确认'
+    const state=p.isBot?botLabel(p.difficulty)+'人机':p.hosting?'托管':!member?'':member.connection==='offline'?'离线':member.connection==='online'?'在线':'连接待确认'
     ctx.fillStyle=i%2?C.card:C.card2;roundRect(14,y,GW-28,h-4,6);ctx.fill()
     fitText(p.nickname,26,y+13,94,13,C.text,'left')
     drawText(state,26,y+30,11,C.sub)
@@ -1541,8 +1586,8 @@ function drawNamePlate(x, y, w, p, g) {
   ctx.stroke()
   const member=room && room.players.find(q=>q.seat===p.seat)
   const offline=member && member.connection==='offline'
-  const nick=p.nickname || '雀士'
-  drawText(Array.from(nick)[0],x+15,y+17,12,C.text,'center','bold')
+  const nick=p.isBot ? botLabel(p.difficulty)+'·'+p.nickname.replace(/^人机·/,'') : p.nickname || '雀士'
+  drawText(p.isBot?'机':Array.from(nick)[0],x+15,y+17,12,C.text,'center','bold')
   fitText((offline?'离线':p.hosting?'托管':isDealer?'东庄':jk)+' · '+nick,x+31,y+10,w-34,12,isDealer ? C.accent : C.text,'left')
   fitText(p.score + (w < 100 ? '' : ' 点') + (p.riichi ? ' · 立直' : '') + (p.hosting ? ' · 托管' : ''), x+31,y+25,w-34,11,p.hosting?C.accent:p.riichi?C.danger:C.sub,'left')
   // 立直棒：名字牌左侧的竖条
@@ -1765,19 +1810,20 @@ function drawClock(g,x,y,w,h,compact=false) {
   const due=build?g.buildDeadline:g.autoDeadline
   if (!due) return
   const active=build?!me.buildDone:call?!!me.options:g.turn===g.meSeat
+  const botTurn = g.phase === 'play' && g.players[g.turn] && g.players[g.turn].isBot
   const ms=Math.max(0,due-Controls.clock())
   const sec=Math.ceil(ms/1000)
-  const limit=build?(g.settings.buildTime||180):(g.settings.thinkTime||5)
-  const urgent=sec<=3 && !pendingDiscard
+  const limit=build?(g.settings.buildTime||180):botTurn?0.5:(g.settings.thinkTime||5)
+  const urgent=!botTurn && sec<=3 && !pendingDiscard
   const title=build?active?'组牌':'等对方':call?active?'请响应':'等响应':active?'你出牌':pendingDiscard?'提交中':(POS_NAME[posOf(g,g.turn)]||'对方')+'出牌'
   const color=urgent?'#ffebe1':active?'#ffe4a1':'#c7e3ea'
   ctx.fillStyle=urgent?'#a22e24':active?'#573f20':'#12394a'
   roundRect(x,y,w,h,9);ctx.fill()
   ctx.lineWidth=urgent?2.5:1.3;ctx.strokeStyle=urgent?'#ffaf83':active?'#f8c167':'#6993a6';ctx.stroke()
-  const time=build && sec>=60?Math.floor(sec/60)+':'+('0'+sec%60).slice(-2):sec+''
+  const time=botTurn?'···':build && sec>=60?Math.floor(sec/60)+':'+('0'+sec%60).slice(-2):sec+''
   if(compact) {
     drawText(title,x+10,y+h/2-2,13,color,'left','bold')
-    drawText(time+(time.includes(':')?'':' s'),x+w-10,y+h/2-2,urgent?24:20,color,'right','bold')
+    drawText(time+(botTurn||time.includes(':')?'':' s'),x+w-10,y+h/2-2,urgent?24:20,color,'right','bold')
   } else {
     drawText(title,x+w/2,y+13,13,color,'center','bold')
     drawText(time,x+w/2,y+39,urgent?38:33,color,'center','bold')
@@ -2057,7 +2103,7 @@ function drawBuild(g, L, me) {
   button(126,6,56,31,'方案',busy?null:()=>{overlay='plans'},{size:13,fg:C.accent})
   button(186,6,56,31,'撤销',edits.length&&!busy ? ()=>restoreBuild(edits.pop()) : null,{size:13,fg:edits.length?C.text:C.sub})
   drawClock(g,Math.max(249,L.cx-72),4,144,36,true)
-  drawText(opponent.buildDone ? '对方已组牌' : '对方组牌中', GW-18,21,13,C.sub,'right')
+  drawText((opponent.isBot ? botLabel(opponent.difficulty)+'人机' : '对方')+(opponent.buildDone ? '已组牌' : '组牌中'), GW-18,21,13,C.sub,'right')
   const w = Math.floor(Math.min((GW-28)/17-3, (GH-169)/4.25, 42)), h=Math.round(w*1.4)
   const start = (GW-17*(w+3))/2
   trayY = 53 + 2*(h+6)

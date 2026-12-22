@@ -113,7 +113,7 @@ function publicRoom(room) {
   const view = Object.assign({}, room, { roomId: room._id })
   delete view.roster
   delete view.rematchId
-  view.players=room.players.map(p=>Object.assign({},p,{connection:presence(room,p)}))
+  view.players=room.players.map(p=>Object.assign({},p,{connection:p.isBot?'bot':presence(room,p)}))
   for(let i=0;i<4;i++) delete view['seen'+i]
   return view
 }
@@ -164,6 +164,31 @@ async function writeRoom(room, change) {
   })
 }
 
+const validLevel = value => ['easy','normal','hard'].includes(value)
+function firstEmpty(players) {
+  let seat = 0
+  while (players.some(p => p.seat === seat)) seat++
+  return seat
+}
+
+async function addBot(event, openid) {
+  const room = await findRoom(event)
+  if (!room || room.status !== 'waiting' || room.ownerOpenid !== openid)
+    return fail('仅等待中的房主可添加人机')
+  const difficulty = event.difficulty === undefined ? 'normal' : event.difficulty
+  if (!validLevel(difficulty)) return fail('请选择有效的人机难度')
+  const seat = event.seat
+  if (!Number.isInteger(seat) || seat < 0 || seat >= room.mode) return fail('座位无效')
+  if (room.players.some(p => p.seat === seat)) return fail('座位已被占用')
+  const names = ['青竹','白梅','松风','流云']
+  const name = names.find(n => !room.players.some(p => p.nickname === '人机·' + n))
+  const now = Date.now()
+  const bot = {openid:'bot:'+require('crypto').randomBytes(12).toString('hex'), seat, isBot:true, difficulty, ready:true, nickname:'人机·'+name, avatar:'', joinedAt:now}
+  const players = room.players.concat(bot).sort((a,b) => a.seat-b.seat)
+  await commitRoom(room, {data:{players, updatedAt:now}})
+  return ok(publicRoom(await findRoom(event)))
+}
+
 async function join(event, openid) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在或已结束')
@@ -173,14 +198,12 @@ async function join(event, openid) {
   if (room.roster && !room.roster.includes(openid)) return fail('仅限上局玩家加入')
   if (room.players.length >= room.mode) return fail('房间已满')
 
-  const used = room.players.map(p => p.seat)
-  let seat = 0
-  while (used.indexOf(seat) >= 0) seat++
+  const seat = firstEmpty(room.players)
 
   const profile = sanitizeProfile(event.profile)
   const players = room.players.concat([
     Object.assign({ openid, seat, ready: false, joinedAt: Date.now() }, profile)
-  ])
+  ]).sort((a,b) => a.seat-b.seat)
 
   await commitRoom(room, {
     data: { players, updatedAt: Date.now() }
@@ -217,8 +240,8 @@ async function rematch(event, openid) {
     if (!target || target.status === 'ended') return fail('续局房已关闭，请重新建房')
     if (!target.players.some(p => p.openid === openid)) {
       if (target.status !== 'waiting' || target.players.length >= target.mode) return fail('续局房已开局或已满')
-      player.seat = target.players.length
-      await ref.update({ data: { players: target.players.concat(player), updatedAt: now, version: target.version + 1 } })
+      player.seat = firstEmpty(target.players)
+      await ref.update({ data: { players: target.players.concat(player).sort((a,b) => a.seat-b.seat), updatedAt: now, version: target.version + 1 } })
     }
     return ok({ roomId: r.rematchId, roomNo: target.roomNo })
   })
@@ -234,17 +257,15 @@ async function leave(event, openid) {
     return fail('对局进行中不能直接退出，请发起解散投票')
   }
 
-  let players = room.players
-    .filter(p => p.openid !== openid)
-    .map((p, i) => Object.assign({}, p, { seat: i }))
-
-  if (!players.length) {
-    await commitRoom(room, room.roster ? { data: { status: 'ended', endedReason: 'empty', players, updatedAt: Date.now() } } : null)
+  const players = room.players.filter(p => p.openid !== openid)
+  const nextOwner = players.find(p => !p.isBot)
+  if (!nextOwner) {
+    await commitRoom(room, room.roster ? { data: { status: 'ended', endedReason: 'empty', players: [], updatedAt: Date.now() } } : null)
     return ok({})
   }
 
   const patch = { players, updatedAt: Date.now() }
-  if (room.ownerOpenid === openid) patch.ownerOpenid = players[0].openid
+  if (room.ownerOpenid === openid) patch.ownerOpenid = nextOwner.openid
 
   await commitRoom(room, { data: patch })
   return ok({})
@@ -305,8 +326,13 @@ async function manage(event,openid) {
   const target=r.players.find(p=>p.openid===event.target && p.openid!==openid)
   if (!target) return fail('该玩家已不在房间')
   const now=Date.now()
-  if(event.action==='removePlayer') {
-    const players=r.players.filter(p=>p!==target).map((p,seat)=>Object.assign({},p,{seat}))
+  if (event.action==='setBotLevel') {
+    if (!target.isBot || !validLevel(event.difficulty)) return fail('人机或难度无效')
+    if (target.difficulty===event.difficulty) return ok(publicRoom(r))
+    const players=r.players.map(p=>p===target ? {...p,difficulty:event.difficulty} : p)
+    await commitRoom(r,{data:{players,updatedAt:now}})
+  } else if(event.action==='removePlayer') {
+    const players=r.players.filter(p=>p!==target)
     await commitRoom(r,{data:{players,updatedAt:now}})
   } else {
     if(target.ready) return fail('对方已准备')
@@ -517,6 +543,9 @@ async function main(event) {
         return await voteDissolve(event, OPENID)
       case 'cancelDissolve':
         return await cancelDissolve(event, OPENID)
+      case 'addBot':
+        return await addBot(event, OPENID)
+      case 'setBotLevel':
       case 'removePlayer':
       case 'nudge':
         return await manage(event,OPENID)

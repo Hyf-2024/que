@@ -174,3 +174,52 @@ test('十七步锁牌后推荐保留指定实体牌',()=>{
   tap(516,251)
   assert.ok(run('recommendations.length===3 && recommendations.every(row=>row.hand.some(t=>t.id===locks[0]))'))
 })
+
+test('本地演示可调人机座位，最后一人离开后清空房间',async t=>{
+  const storage = new Map()
+  global.wx={getStorageSync:key=>storage.get(key),setStorageSync:(key,value)=>storage.set(key,value)}
+  t.after(()=>{delete global.wx})
+  const {callRoom,initCloud}=require('../miniprogram/utils/game-cloud')
+  await initCloud()
+  const {roomId}=await callRoom({action:'create',mode:3})
+  const add=()=>callRoom({action:'addBot',roomId,seat:2,difficulty:'hard'})
+  const room=await add()
+  assert.equal(room.players[1].difficulty,'hard')
+  const target=room.players[1].openid
+  const updated=await callRoom({action:'setBotLevel',roomId,target,difficulty:'easy'})
+  assert.equal(updated.players[1].difficulty,'easy')
+  assert.equal((await callRoom({action:'removePlayer',roomId,target})).players.length,1)
+  await add()
+  await callRoom({action:'leave',roomId})
+  await assert.rejects(callRoom({action:'get',roomId}),/房间不存在/)
+})
+
+test('房主点击空位可新增、改档、确认移除人机，访客不显示入口',async()=>{
+  const {run,tap,texts}=launch(4,'play')
+  run(`setScreen('room')
+    room={...r,status:'waiting',ownerOpenid:'u0',players:[{seat:0,openid:'u0'}]}
+    let sheet, sent
+    wx.showActionSheet=o=>{sheet=o}
+    act=payload=>{sent=payload}
+    render()`)
+  assert.equal(texts.filter(v=>v==='＋ 添加人机').length,3)
+  tap(474,195)
+  assert.equal(run("sheet.itemList.join('/')"),'简单/普通/困难')
+  await run('sheet.success({tapIndex:2})')
+  assert.equal(run('sent.action+sent.seat+sent.difficulty'),'addBot3hard')
+  run("room.players.push({seat:3,openid:'bot:q',isBot:true,ready:true,difficulty:'hard',nickname:'人机·青竹'});render()")
+  tap(474,195)
+  assert.equal(run('sheet.itemList[2]'),'困难（当前）')
+  await run('sheet.success({tapIndex:1})')
+  assert.equal(run('sent.action+sent.target+sent.difficulty'),'setBotLevelbot:qnormal')
+  tap(474,195)
+  run('wx.showModal=o=>o.success({confirm:false}); sent=null')
+  await run('sheet.success({tapIndex:3})')
+  assert.equal(run('sent'),null)
+  run('wx.showModal=o=>o.success({confirm:true})')
+  await run('sheet.success({tapIndex:3})')
+  assert.equal(run('sent.action+sent.target'),'removePlayerbot:q')
+  texts.length=0
+  run("room.ownerOpenid='other';render()")
+  assert.ok(!texts.includes('＋ 添加人机'))
+})

@@ -53,6 +53,8 @@ function newPlayer(p, seat, score) {
   return {
     seat,
     openid: p.openid,
+    isBot: p.isBot === true,
+    ...(p.isBot ? { difficulty: p.difficulty || 'normal' } : {}),
     nickname: p.nickname || '雀士',
     score,
     hand: [],
@@ -311,6 +313,7 @@ function dealRound(g) {
     p.tempFuriten = false
     p.rinshan = false
     p.noWin = ''
+    delete p.botAvoid
     p.buildDone = false
     p.drawnId = null
   })
@@ -333,6 +336,7 @@ function dealRound(g) {
     g.turn = g.dealer
     g.countdown = g.settings.buildTime || 180
     g.buildDeadline = Date.now() + g.countdown * 1000
+    for (const p of players) if (p.isBot && !buildAutomatically(g, p)) return settle(g, 'ryuukyoku', [])
     log(g, { type: 'deal', mode: 2 })
     return
   }
@@ -387,6 +391,19 @@ function resolveWindow(g) {
   const w = g.callWindow
   if (!w) return
   const decided = seat => w.passed.indexOf(seat) >= 0 || w.pendingRons.indexOf(seat) >= 0 || (w.pendingCall && w.pendingCall.seat === seat)
+  // 先收集全部和牌意向，再比较鸣牌优先级，保留真人更高优先级的选择。
+  for (const p of g.players) {
+    if (!p.isBot || !w.eligible[p.seat] || decided(p.seat)) continue
+    if (w.eligible[p.seat].ron) w.pendingRons.push(p.seat)
+  }
+  for (const p of g.players) {
+    if (!p.isBot || !w.eligible[p.seat] || decided(p.seat)) continue
+    const option = !w.pendingRons.length && botStrategy(g,p).call(w.discard.tile,w.eligible[p.seat])
+    if (option && (!w.pendingCall || priority(option.type)>priority(w.pendingCall.type))) {
+      if (w.pendingCall) w.passed.push(w.pendingCall.seat)
+      w.pendingCall = option
+    } else w.passed.push(p.seat)
+  }
   const undecided = Object.keys(w.eligible).map(Number).filter(s => !decided(s))
   const hasHigher = (minPri, exceptSeat) => undecided.some(s => s !== exceptSeat && Object.keys(w.eligible[s]).some(k => priority(k) > minPri))
 
@@ -452,6 +469,54 @@ function drawRinshan(g, p) {
   g.turn = p.seat
 }
 
+// 暗杠、加杠与抢杠共用同一套校验和补牌流程。
+function applyKan(g, me, event) {
+  const action = event.action
+  if (g.phase !== 'play' || g.turn !== me.seat || !canKan(g) || me.drawnId == null) return '当前不能杠'
+  let kanMeld
+  if (action === 'ankan') {
+    const t = Number(event.tileType)
+    if (!concealedKans(g, me).includes(t)) return '当前不能暗杠这张牌'
+    const four = me.hand.filter(x => x.t === t)
+    if (four.length !== 4) return '没有这四张牌'
+    me.hand = me.hand.filter(x => x.t !== t)
+    kanMeld = { type: 'ankan', tiles: four, from: me.seat }
+    me.melds.push(kanMeld)
+  } else {
+    if (me.riichi) return '立直后不能补杠'
+    const idx = Number(event.meldIndex)
+    const m = me.melds[idx]
+    if (!m || m.type !== 'pon') return '没有可补杠的刻子'
+    const i = me.hand.findIndex(x => x.t === m.tiles[0].t)
+    if (i < 0) return '手里没有这张牌'
+    const tile = me.hand.splice(i, 1)[0]
+    m.tiles.push(tile)
+    m.type = 'kakan'
+    kanMeld = m
+  }
+  log(g, { type: 'kan', seat: me.seat, kind: action, tileType: kanMeld.tiles[0].t })
+  if (action === 'kakan') {
+    // 抢杠窗口：其他人只能荣和
+    g.players.forEach(p => { p.ippatsu = false })
+    const tile = kanMeld.tiles[3]
+    g.callWindow = { discard: { seat: me.seat, tile }, eligible: {}, passed: [], pendingRons: [], pendingCall: null, chankan: true }
+    g.players.forEach(p => {
+      if (p.seat === me.seat) return
+      if (ronCheck(g, p, tile, { chankan: true })) g.callWindow.eligible[p.seat] = { ron: true }
+    })
+    if (!Object.keys(g.callWindow.eligible).length) {
+      g.callWindow = null
+      drawRinshan(g, me)
+    } else {
+      g.phase = 'call'
+      resolveWindow(g)
+    }
+  } else {
+    drawRinshan(g, me)
+  }
+  return null
+}
+
 function executeCall(g, pc) {
   const w = g.callWindow
   const p = g.players.find(x => x.seat === pc.seat)
@@ -478,6 +543,7 @@ function executeCall(g, pc) {
     if (got.length !== 3) { advanceTurn(g); return }
     p.melds.push({ type: 'kan', tiles: [tile].concat(got), from: w.discard.seat })
   }
+  if (p.isBot && pc.type !== 'kan') p.botAvoid = pc.avoid
   // 牌河保留出牌记录，用标记避免在可见张数里重复计算被鸣走的牌。
   const source = g.players[w.discard.seat].discards.find(d => d.id === tile.id)
   if (source) source.called = true
@@ -525,6 +591,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
     log(g, { type: 'riichi', seat: me.seat })
   }
   if (!wantRiichi) me.ippatsu = false
+  delete me.botAvoid
   tile.riichi = !!wantRiichi
   me.drawnId = null
   me.discards.push(tile)
@@ -557,7 +624,27 @@ function chooseAutoDiscard(g, p) {
   return p.hand.length ? p.hand[p.hand.length - 1].id : null
 }
 
+function botStrategy(g, p) {
+  const visible = (g.mode===2 ? p.pool : p.hand).slice()
+  const opponents = []
+  for (const q of g.players) {
+    if (q!==p) {
+      opponents.push({riichi:q.riichi, river:q.discards.map(x=>x.t)})
+      if (g.settings.washizu) visible.push(...q.hand.filter(t=>!t.hidden))
+    }
+    if (g.mode!==2 || q!==p) visible.push(...q.discards.filter(t=>!t.called))
+    for (const m of q.melds) visible.push(...m.tiles)
+  }
+  visible.push(...g.doraIndicators.map(t=>({t})))
+  return require('./bot').strategy(p,{
+    mode:g.mode, bakaze:g.round.bakaze, jikaze:jikazeOf(g,p.seat), minHan:g.minHan,
+    fantaan:g.settings.fantaan, indicators:g.doraIndicators, wallCount:g.wall.length,
+    visible:visible.map(x=>x.t), opponents
+  })
+}
+
 function hostTimeoutMs(g) {
+  if (g.phase === 'play' && g.players[g.turn]?.isBot) return 500
   const sec = Number(g.settings.thinkTime)
   return [0, 3, 5, 10].includes(sec) ? sec * 1000 : 5000
 }
@@ -595,21 +682,26 @@ function maybeAutoAct(g) {
   if (g.phase === 'play') {
     const p = g.players.find(q => q.seat === g.turn)
     if (!p) return false
-    p.hosting = true
+    p.hosting = !p.isBot
     const win = tsumoCheck(g, p)
     if (win) {
       log(g, { type: 'tsumo', seat: p.seat, han: win.han, auto: true })
       settle(g, 'tsumo', [{ player: p, score: win }], {})
       return true
     }
-    const tileId = chooseAutoDiscard(g, p)
+    const bot = p.isBot ? botStrategy(g,p) : null
+    if (bot && canKan(g) && p.drawnId!=null) {
+      const move = bot.kan(concealedKans(g,p),p.riichi ? [] : M.kakanOptions(p.hand,p.melds))
+      if (move && !applyKan(g,p,move)) return true
+    }
+    const {tileId,riichi=false} = bot ? bot.discard() : {tileId:chooseAutoDiscard(g,p)}
     if (tileId == null) {
       settle(g, 'ryuukyoku', [])
       return true
     }
-    const err = applyDiscard(g, p.seat, tileId, false)
+    const err = applyDiscard(g, p.seat, tileId, riichi)
     if (err) return false
-    log(g, { type: 'host', seat: p.seat, action: 'discard' })
+    if (!p.isBot) log(g, { type: 'host', seat: p.seat, action: 'discard' })
     return true
   }
 
@@ -673,6 +765,8 @@ function publicView(g, openid) {
       discards: p.discards.map(d => ({ t: d.t, red: !!d.red, riichi: !!d.riichi, called: !!d.called })),
       riichi: p.riichi,
       buildDone: p.buildDone,
+      isBot: !!p.isBot,
+      ...(p.isBot ? { difficulty: p.difficulty || 'normal' } : {}),
       hosting: !!p.hosting,
       furiten: p.furiten || p.tempFuriten
     }))
@@ -733,7 +827,7 @@ function publishViews(g) { return measure('publish',()=>writeViews(g)) }
 async function writeViews(g) {
   if (!gameViews) return
   try {
-    await Promise.all(g.players.map(async p => {
+    await Promise.all(g.players.filter(p => !p.isBot).map(async p => {
       const view = publicView(g, p.openid)
       const id = 'v_' + g.roomId + '_' + p.openid
       const data = {
@@ -793,6 +887,19 @@ async function saveGame(g, human = true, orderOnly = false) {
   await publishViews(g)
 }
 
+function buildAutomatically(g, p) {
+  const search = require('./suggest').search(g, Object.assign({},p,{jikaze: jikazeOf(g,p.seat)}))
+  const limit = !p.isBot ? 240 : p.difficulty==='easy' ? 6 : p.difficulty==='hard' ? 96 : 40
+  search.advance(45,limit)
+  const hand = search.results()[0]?.hand || M.pickTenpai(p.pool)
+  if (!hand) return false
+  p.hand = hand
+  p.queue = p.pool.filter(t => !hand.includes(t))
+  p.buildDone = true
+  p.hosting = !p.isBot
+  return true
+}
+
 function advanceExpired(g) {
   if (g.status !== 'playing') return false
   if (g.phase !== 'build') {
@@ -808,18 +915,10 @@ function advanceExpired(g) {
   if (Date.now() < g.buildDeadline) return false
   for (const p of g.players) {
     if (p.buildDone) continue
-    const search = require('./suggest').search(g, Object.assign({},p,{jikaze: jikazeOf(g,p.seat)}))
-    search.advance(45)
-    const candidate = search.results()[0]
-    const hand = candidate ? candidate.hand : M.pickTenpai(p.pool)
-    if (!hand) {
+    if (!buildAutomatically(g, p)) {
       settle(g, 'ryuukyoku', [])
       return true
     }
-    p.hand = hand
-    p.queue = p.pool.filter(t => !hand.includes(t))
-    p.buildDone = true
-    p.hosting = true
   }
   g.phase = 'play'
   g.turn = g.dealer
@@ -1010,48 +1109,9 @@ async function main(event, retries = 3) {
 
     // ---------- 暗杠 / 补杠 ----------
     if (action === 'ankan' || action === 'kakan') {
-      if (g.phase !== 'play' || g.turn !== me.seat || !canKan(g) || me.drawnId == null) return fail('当前不能杠')
+      const error = applyKan(g, me, event)
+      if (error) return fail(error)
       me.hosting = false
-      let kanMeld
-      if (action === 'ankan') {
-        const t = Number(event.tileType)
-        if (!concealedKans(g, me).includes(t)) return fail('当前不能暗杠这张牌')
-        const four = me.hand.filter(x => x.t === t)
-        if (four.length !== 4) return fail('没有这四张牌')
-        me.hand = me.hand.filter(x => x.t !== t)
-        kanMeld = { type: 'ankan', tiles: four, from: me.seat }
-        me.melds.push(kanMeld)
-      } else {
-        if (me.riichi) return fail('立直后不能补杠')
-        const idx = Number(event.meldIndex)
-        const m = me.melds[idx]
-        if (!m || m.type !== 'pon') return fail('没有可补杠的刻子')
-        const i = me.hand.findIndex(x => x.t === m.tiles[0].t)
-        if (i < 0) return fail('手里没有这张牌')
-        const tile = me.hand.splice(i, 1)[0]
-        m.tiles.push(tile)
-        m.type = 'kakan'
-        kanMeld = m
-      }
-      log(g, { type: 'kan', seat: me.seat, kind: action, tileType: kanMeld.tiles[0].t })
-      if (action === 'kakan') {
-        // 抢杠窗口：其他人只能荣和
-        g.players.forEach(p => { p.ippatsu = false })
-        const tile = kanMeld.tiles[3]
-        g.callWindow = { discard: { seat: me.seat, tile }, eligible: {}, passed: [], pendingRons: [], pendingCall: null, chankan: true }
-        g.players.forEach(p => {
-          if (p.seat === me.seat) return
-          if (ronCheck(g, p, tile, { chankan: true })) g.callWindow.eligible[p.seat] = { ron: true }
-        })
-        if (!Object.keys(g.callWindow.eligible).length) {
-          g.callWindow = null
-          drawRinshan(g, me)
-        } else {
-          g.phase = 'call'
-        }
-      } else {
-        drawRinshan(g, me)
-      }
       await saveGame(g,event.assisted!==true)
       return ok(publicView(g, OPENID))
     }
@@ -1076,6 +1136,7 @@ async function main(event, retries = 3) {
         if (type !== 'ron' && w.pendingCall && priority(type) <= priority(w.pendingCall.type)) {
           return fail('已有优先鸣牌，请选择荣和或跳过')
         }
+        const displaced = w.pendingCall
         if (type !== 'ron' && myOpts.ron) me.tempFuriten = true
         if (type === 'ron') {
           w.pendingRons.push(me.seat)
@@ -1097,6 +1158,7 @@ async function main(event, retries = 3) {
           if (ids.length !== need || got.length !== need) return fail('碰杠牌不正确')
           w.pendingCall = { seat: me.seat, type, data: { ids } }
         }
+        if (displaced && w.pendingCall !== displaced) w.passed.push(displaced.seat)
       }
       resolveWindow(g)
       await saveGame(g,event.assisted!==true)

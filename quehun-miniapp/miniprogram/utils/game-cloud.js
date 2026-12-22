@@ -107,6 +107,30 @@ function localCall(data) {
   }
   if (!room) return Promise.reject(new Error('房间不存在'))
 
+  // 未连接云开发时只演示等待室。对局裁决和人机决策仍在 game 云函数执行。
+  if (['addBot','setBotLevel','removePlayer'].includes(action)) {
+    if (room.status !== 'waiting' || room.ownerOpenid !== openid)
+      return Promise.reject(new Error('仅等待中的房主可管理座位'))
+    const difficulty = data.difficulty === undefined ? 'normal' : data.difficulty
+    if (!['easy','normal','hard'].includes(difficulty)) return Promise.reject(new Error('人机难度无效'))
+    if (action === 'addBot') {
+      const seat = data.seat
+      if (!Number.isInteger(seat) || seat<0 || seat>=room.mode || room.players.some(p=>p.seat===seat))
+        return Promise.reject(new Error('座位不可用'))
+      const now = Date.now()
+      room.players.push({openid:'bot:local-'+seat+'-'+now,seat,nickname:'人机·'+(seat+1),
+        isBot:true,ready:true,difficulty,connection:'bot',joinedAt:now})
+      room.players.sort((a,b)=>a.seat-b.seat)
+    } else {
+      const p=room.players.find(q=>q.openid===data.target && q.isBot)
+      if (!p) return Promise.reject(new Error('人机已离开'))
+      if (action==='removePlayer') room.players=room.players.filter(q=>q!==p)
+      else p.difficulty=difficulty
+    }
+    room.updatedAt=Date.now()
+    return Promise.resolve(save(room))
+  }
+
   if (action === 'join') {
     if (room.status !== 'waiting') return Promise.reject(new Error('对局已开始，无法加入'))
     if (room.players.some(p => p.openid === openid)) {
@@ -155,12 +179,13 @@ function localCall(data) {
   if (action === 'leave') {
     if (!room.players.some(p => p.openid === openid)) return Promise.resolve({})
     room.players = room.players.filter(p => p.openid !== openid).map((p, i) => Object.assign({}, p, { seat: i }))
-    if (!room.players.length) {
+    const nextOwner = room.players.find(p=>!p.isBot)
+    if (!nextOwner) {
       delete rooms[room._id]
       writeRooms(rooms)
       return Promise.resolve({})
     }
-    if (room.ownerOpenid === openid) room.ownerOpenid = room.players[0].openid
+    if (room.ownerOpenid === openid) room.ownerOpenid = nextOwner.openid
     room.updatedAt = Date.now()
     return Promise.resolve(save(room))
   }
