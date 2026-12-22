@@ -105,6 +105,9 @@ for(const value of [3,5,10,20,30,40,60,0,999]){
 }
 console.log('Seat permissions, last seat, cleanup and time choices PASS')
 
+const {botCases}=await import('./server/game/bot.test.mjs')
+await botCases(room,game,DB.sql)
+
 // 模拟轮询时钟，跑完整小局，确保人机不会卡在组牌、鸣牌或出牌阶段。
 const clock=Date.now
 let now=clock()
@@ -160,9 +163,9 @@ try {
        assert.ok(v.players[v.turn].isBot)
        assert.equal(v.autoDeadline,now+500)
        now+=500
-       const before=v.discardCount
+       const before=v.discardCount, indicators=v.doraIndicators.length
        v=await game(1,'get',ref)
-       assert.ok(v.phase==='end'||v.discardCount===before+1)
+       assert.ok(v.phase==='end'||v.discardCount===before+1||v.doraIndicators.length===indicators+1)
      }
    }
    assert.equal(v.phase,'end')

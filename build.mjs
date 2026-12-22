@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process'
 const src=p=>read(p,'utf8')
 const wrap=(path,name)=>JSON.stringify('./'+name)+':(module,exports,require)=>{\n'+src(path)+'\n}'
 const loader=items=>'const factories={'+items.join(',\n')+'}, modules={}\nfunction require(k){k=k.replace("./utils/","./");if(!modules[k]){let m=modules[k]={exports:{}};factories[k](m,m.exports,require)}return modules[k].exports}\n'
-const shared=loader(['idle','mahjong','suggest'].map(n=>wrap('server/game/'+n+'.js',n)).concat(wrap('client/utils/settings.js','settings')))
+const shared=loader(['idle','mahjong','suggest','bot'].map(n=>wrap('server/game/'+n+'.js',n)).concat(wrap('client/utils/settings.js','settings')))
 function factory(key,dir){
  return 'function make'+key+'(db,OPENID){const exports={},measure=(name,fn)=>fn();\n'+src('server/'+dir+'/index.js')+'\nreturn exports.main}\n'
 }
