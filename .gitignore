@@ -1,5 +1,7 @@
+dist/
 node_modules/
-.tmp-*/
-project.private.config.json
-*.log
-.DS_Store
+*.sqlite*
+client/utils/cloud.js
+server/*/perf.js
+server/*/package.json
+server/game/config.json

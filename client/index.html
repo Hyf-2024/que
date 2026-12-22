@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c3834">
+<meta name="robots" content="noindex,nofollow">
+<title>同桌麻将 · 好友局</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;background:#061f20;color:#fcf5db;height:100%;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+body{overflow:hidden;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;min-height:46px;border:1px solid #badcc165;background:#103d39;border-radius:10px;font-weight:600;padding:0 .7em}
+button:hover{filter:brightness(1.13)}
+button:active{transform:translateY(2px)}
+button:focus-visible,input:focus-visible{outline:3px solid #ffda82}
+:disabled{opacity:.55}
+#lobby{position:absolute;inset:0;overflow:auto;display:grid;place-items:center;background:radial-gradient(ellipse at 36% 32%,#176657,#0a423a 47%,#062727 96%);isolation:isolate}
+#lobby:before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.17;background:repeating-linear-gradient(35deg,#003a36 0px,transparent 1px,transparent 3px),repeating-linear-gradient(-35deg,#bbd6b4 0px,transparent 1px,transparent 4px);z-index:-2}
+#lobby:after{content:"";position:fixed;inset:13px;box-shadow:0 0 0 4px #073f3770,0 0 0 5px #dcc99544;border:1px solid #dcc99559;pointer-events:none;border-radius:20px;z-index:-1}
+#scene{display:grid;grid-template-columns:1.12fr 1fr;align-items:center;width:min(1060px,90vw);padding:42px 0;gap:5%}
+.brand{text-align:center;position:relative}
+h1{font:900 clamp(48px,6.2vw,78px)/1.08 KaiTi,STKaiti,"Songti SC",serif;margin:.3em auto;letter-spacing:.1em;text-shadow:0 4px 2px #031c1d88}
+h1 small{display:inline-block;font:700 .24em/1.1 serif;writing-mode:vertical-rl;letter-spacing:.15em;background:#a63526;color:white;padding:.4em .25em;border-radius:5px;border:2px solid #dfa36b;vertical-align:middle;text-shadow:none}
+#tiles{width:min(100%,450px);aspect-ratio:2.4;display:block;margin:0 auto}
+.modes{letter-spacing:.1em;font-size:clamp(14px,1.45vw,17px);color:#d6e3c6}
+.modes span{color:#e2be77;padding:0 .45em}
+.panel{padding:clamp(20px,3vw,36px);background:#062522c9;border:1px solid #91b89766;box-shadow:0 18px 32px #00191b40,inset 0 2px 1px #9eecbc12;border-radius:24px;width:100%;max-width:425px;justify-self:center}
+label{display:flex;align-items:center;justify-content:space-between;color:#bcd7ca;font-size:15px;gap:12px}
+input{background:#08221f;border-radius:9px;border:1px solid #88ad9666;font-size:17px;height:48px;padding:0 14px;min-width:0}
+#nick{width:70%;text-align:right}
+#code{letter-spacing:3px;width:100%}
+input::placeholder{color:#99b7ad;letter-spacing:0}
+form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;margin:14px 0 0}
+form button{min-width:105px}
+.primary{color:#372913;background:linear-gradient(#ffe5a4,#ebbc68);border:1px solid #ffdf9a;box-shadow:0 3px #997541,0 7px 12px #00171538}
+.panel>.primary,#back{width:100%;height:54px;font-size:19px;margin-top:19px}
+#back{color:#e6cd91}
+.links{display:flex;justify-content:space-around;border-top:1px solid #98ae9044;margin-top:20px;padding-top:12px}
+.links button{background:none;border:none;font-size:15px;color:#d5dfce;min-height:36px}
+.links button:hover{color:#ffe299}
+#invite{margin:0 0 18px;color:#ffdc98;font-size:19px;text-align:center}
+#board{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);touch-action:none;user-select:none;cursor:pointer;display:block}
+#toast{position:fixed;top:10%;left:50%;transform:translateX(-50%);border:1px solid #ebcd8d99;background:#102c28ed;border-radius:12px;z-index:8;text-align:center;padding:12px 20px;min-width:200px;pointer-events:none}
+dialog{border:1px solid #badcc16b;padding:24px;background:#102e2b;border-radius:18px;color:inherit;width:min(88vw,380px)}
+dialog::backdrop{background:#001315b8}
+dialog h2{margin:0;font-size:21px}
+dialog p{white-space:pre-line;line-height:1.65;color:#c1d7cb}
+dialog input{width:100%;margin-bottom:14px}
+#opts{display:flex;gap:10px;flex-wrap:wrap}
+#opts button{flex:1;white-space:nowrap}
+@media(max-aspect-ratio:1/1){
+ #scene{grid-template-columns:1fr;gap:26px;padding: max(40px,env(safe-area-inset-top)) 0 max(40px,env(safe-area-inset-bottom));width:min(86vw,420px)}
+ #tiles{width:min(86%,35vh)}
+ h1{font-size:clamp(38px,11vw,60px)}
+ .panel{padding:22px}
+}
+@media(max-height:500px) and (orientation:landscape){
+ #scene{padding:22px 0;gap:3%;grid-template-columns:1fr 1.12fr}
+ .panel{padding:14px 18px}
+ .links{margin-top:12px;padding-top:4px}
+ h1{font-size:42px}
+ #tiles{width:min(75%,55vh)}
+ #invite{margin-bottom:10px}
+ .panel>.primary,#back{height:45px;margin-top:11px;font-size:17px}
+ .modes{font-size:14px;letter-spacing:0}
+}
+</style>
+</head>
+<body>
+<main id="lobby">
+<div id="scene">
+<section class="brand">
+<canvas width="1008" height="420" id="tiles" aria-hidden="true"></canvas>
+<h1>同桌麻将<small>好友局</small></h1>
+<div class="modes">十七步<span>·</span>三人<span>·</span>四人<span>·</span>瓦西子</div>
+</section>
+<section class="panel">
+<p id="invite" hidden></p>
+<label>我的昵称<input id="nick" autocomplete="nickname" maxlength="12" placeholder="输入昵称"></label>
+<button id="back" hidden>回到上桌</button>
+<button class="primary" id="create">创建好友房</button>
+<form id="join"><input id="code" aria-label="房间号" placeholder="6 位房间号" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required><button>加入房间</button></form>
+<div class="links"><button id="yaku">番型图鉴</button><button id="scores">最近战绩</button><button id="help">玩法说明</button></div>
+</section>
+</div></main>
+<canvas id="board" hidden aria-label="横屏麻将桌"></canvas>
+<div id="toast" role="status" hidden></div>
+<dialog id="modal" aria-labelledby="dialog-title"><h2 id="dialog-title"></h2><p></p><input hidden readonly aria-label="邀请链接"><div id="opts"></div></dialog>
+<script src="/play.js"></script>
+</body></html>
