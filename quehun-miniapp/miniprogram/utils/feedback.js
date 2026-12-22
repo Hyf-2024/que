@@ -1,6 +1,6 @@
 // 短音直接合成，首次触摸后启用。设备不支持时保留视觉反馈。
 const key = 'que_table_v1'
-const prefs = { sound: true, buzz: true, sort: true, theme: 0 }
+const prefs = { voice:true, sound: true, buzz: true, motion: true, sort: true, theme: 0 }
 try { Object.assign(prefs, wx.getStorageSync(key) || {}) } catch (_) {}
 let audio = null
 const sounds = {}
@@ -8,6 +8,7 @@ function toggle(name) {
   prefs[name] = name === 'theme' ? (prefs.theme+1)%3 : !prefs[name]
   try { wx.setStorageSync(key, prefs) } catch (_) {}
   if (name === 'sound' && prefs.sound) unlock()
+  if(name==='voice' && !prefs.voice)stopVoice()
 }
 function unlock() {
   if (!prefs.sound) return
@@ -16,7 +17,7 @@ function unlock() {
       if (wx.createWebAudioContext) audio = wx.createWebAudioContext()
       else if (typeof AudioContext !== 'undefined') audio = new AudioContext()
     }
-    if (audio && audio.state === 'suspended') audio.resume()
+    if (audio && audio.state === 'suspended') Promise.resolve(audio.resume()).catch(()=>{})
   } catch (_) {}
 }
 function cue(name, buzz = false) {
@@ -27,7 +28,8 @@ function cue(name, buzz = false) {
   try {
     if (!sounds[name]) {
       const notes = { draw:[690], drop:[490], call:[580,870], riichi:[440,660,880],
-        win:[523,659,784,1046], tick:[920], end:[490,330] }[name] || [440]
+        chi:[587,784], pon:[392,523], kan:[330,494,659],
+        ron:[392,523,659,784], tsumo:[523,659,784,1046], tick:[920], end:[490,330] }[name] || [440]
       const hit = name === 'draw' || name === 'drop'
       const rate = audio.sampleRate || 44100
       const length = Math.floor(rate * (hit ? .075 : .11))
@@ -48,4 +50,48 @@ function cue(name, buzz = false) {
     source.start(0)
   } catch (_) {}
 }
-module.exports = { prefs, toggle, unlock, cue }
+// 报牌按云端已确认的动作顺序播放，快速连续鸣牌只保留最近几条。
+const words={chi:34,pon:35,kan:36,riichi:37,ron:38,tsumo:39}
+let player=null, timeout=null
+const queue=[]
+function stopVoice(){
+  queue.length=0
+  clearTimeout(timeout)
+  const old=player
+  player=null
+  try{if(old)old.destroy()}catch(_){}
+}
+function playNext(){
+  if(player || !queue.length || !prefs.voice)return
+  const index=queue.shift()
+  if(typeof wx==='undefined'||typeof wx.createInnerAudioContext!=='function'){queue.length=0;return}
+  let ctx
+  const done=()=>{
+    if(player!==ctx)return
+    clearTimeout(timeout)
+    player=null
+    try{ctx.destroy()}catch(_){}
+    playNext()
+  }
+  try{
+    ctx=player=wx.createInnerAudioContext()
+    ctx.onEnded(done)
+    ctx.onError(done)
+    ctx.src='voice/'+index+'.wav'
+    timeout=setTimeout(done,1600)
+    ctx.play()
+  }catch(_){stopVoice()}
+}
+function report(before,g){
+  if(!prefs.voice || !before || !g.log || before.roomId!==g.roomId)return
+  const old=before.log||[]
+  const previous=old.length?old[old.length-1].seq||0:0
+  for(const e of g.log){
+    if(!e.seq || e.seq<=previous)continue
+    const id=e.type==='discard'?e.tile:words[e.type==='call'?e.kind:e.type]
+    if(Number.isInteger(id) && id>=0 && id<40)queue.push(id)
+  }
+  if(queue.length>3)queue.splice(0,queue.length-3)
+  playNext()
+}
+module.exports = { prefs, toggle, unlock, cue, report, stopVoice }

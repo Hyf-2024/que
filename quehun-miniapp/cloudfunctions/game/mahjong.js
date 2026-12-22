@@ -592,7 +592,7 @@ module.exports = {
   pickTenpai,
   HONORS, SUITS, MODE_NAME, tileName,
   buildWall, countsOf, typesOf,
-  isWin, waitsOf, isTenpai, shantenOf, decompose,
+  isKokushi, isWin, waitsOf, isTenpai, shantenOf, decompose,
   chiOptions, ponOption, kanOption, ankanOptions, kakanOptions,
   calcYaku, calcFu, score, doraOf, canRiichiKan,
   seatWind, windName

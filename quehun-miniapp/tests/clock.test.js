@@ -16,7 +16,7 @@ async function table(t, mode=4, thinkTime=3, washizu=false) {
   assert.equal((await act(0,'init')).code,0)
   return {act,tick,room:()=>mock.docs.get(roomId),game:()=>mock.docs.get('g_clock'),mock}
 }
-for(const sec of [3,5,10]) test('按设置限时 '+sec+' 秒，超时点击不会重复打牌',async t=>{
+for(const sec of [3,5,10,60,300]) test('按设置限时 '+sec+' 秒，超时点击不会重复打牌',async t=>{
   const {game,act} = await table(t,4,sec)
   const g=game()
   assert.ok(Math.abs(g.autoDeadline-Date.now()-sec*1000)<300)

@@ -44,7 +44,7 @@ for (const n of [1, 2, 3]) test('流局点数守恒及立直棒继承，听牌�
   assert.equal((await call(1, 'pass')).code, 0)
   const delta = Object.values(read().result.deltas)
   assert.deepEqual(delta, g.players.map((_, i) => i < n ? 3000 / n : -3000 / (4 - n)))
-  assert.equal((await call(0, 'next')).code, 0)
+  for(const p of g.players) assert.equal((await call(p.seat, 'next')).code, 0)
   assert.equal(read().round.riichiSticks, 2)
 })
 
@@ -104,7 +104,7 @@ test('三人东风战第三局换庄结束', async t => {
   g.round.kyoku = 2
   g.phase = 'end'
   g.result = { type: 'ron', winnerSeat: 1 }
-  await call(0, 'next')
+  for(const p of g.players) await call(p.seat, 'next')
   assert.equal(read().status, 'end')
 })
 
@@ -183,7 +183,7 @@ test('终局供托归首位，含马点与返点的顺位分守恒', async t => 
   g.round.riichiSticks = 1
   g.players.forEach((p, i) => { p.score = [20000, 35000, 24000, 20000][i] })
   g.result = { type: 'ryuukyoku', tenpai: {} }
-  assert.equal((await call(0, 'next')).code, 0)
+  for(const p of g.players) assert.equal((await call(p.seat, 'next')).code, 0)
   assert.equal(read().status, 'end')
   assert.equal(read().players[1].score, 36000)
   assert.deepEqual(read().result.final.map(r => r.points), [36, -1, -15, -20])
@@ -215,6 +215,7 @@ test('荣和后只展示赢家牌面，下一局仍能查看上局，不带编�
   assert.equal(result.reveal.win.t,31)
   assert.deepEqual(result.reveal.ura,[27])
   assert.ok(result.reveal.hand.every(t=>t.id==null))
+  for(const p of g.players) if(p.seat!==2) await call(p.seat,'next')
   const next=await call(2,'next')
   assert.equal(next.code,0,next.msg)
   assert.deepEqual(next.data.previous.result.reveal,result.reveal)

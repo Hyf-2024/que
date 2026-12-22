@@ -5,7 +5,7 @@ const Module = require('module')
 
 // ---- 内存 wx-server-sdk：支持 where 指令(in/neq)、doc、add、count ----
 function createRoomMock() {
-  const stores = { rooms: new Map(), games: new Map() }
+  const stores = { rooms: new Map(), games: new Map(), gameViews:new Map() }
   let openid = ''
 
   const cmd = {
@@ -331,4 +331,72 @@ test('混合房保留真人准备要求，只把房主转给真人，最后一�
   assert.equal((await send('b','addBot',{seat:0})).code,0)
   await send('b','leave')
   assert.ok(!mock.stores.rooms.has(roomId))
+})
+
+test('等待室和开局按真人推送最新房间，机器人不生成单独视图',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const {roomId}=(await mock.callAs('host',{action:'create',mode:3,settings:{thinkTime:300}})).data
+  const send=(who,action,extra={})=>mock.callAs(who,{action,roomId,...extra})
+  await send('host','addBot',{seat:2})
+  await send('guest','join')
+  await send('guest','ready',{ready:true})
+  const view=who=>mock.stores.gameViews.get('r_'+roomId+'_'+who)
+  assert.equal(view('host').view.players[1].ready,true)
+  assert.equal(view('guest').view.settings.thinkTime,300)
+  assert.equal(mock.stores.gameViews.size,2)
+  assert.equal((await send('host','start')).code,0)
+  for(const who of ['host','guest']){
+    const doc=view(who)
+    assert.equal(doc.openid,who)
+    assert.equal(doc.view.status,'playing')
+    assert.equal(doc.view.version,mock.stores.rooms.get(roomId).version)
+    assert.ok(!doc.view.roster && !doc.view.seen0)
+  }
+})
+
+test('昵称跟随当前账号，伪造 openid 不能读写他人昵称',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const who=id=>mock.callAs(id,{action:'whoami',openid:'a'})
+  assert.equal((await mock.callAs('a',{action:'setNickname',nickname:'  小明 ',openid:'b'})).code,0)
+  assert.equal((await who('a')).data.nickname,'小明')
+  assert.equal((await who('b')).data.nickname,'')
+  assert.equal((await mock.callAs('a',{action:'setNickname',nickname:' '})).code,1)
+  assert.equal((await who('a')).data.nickname,'小明')
+})
+
+test('最后一位真人主动退出立即结束，切后台、重入和迟到心跳不会误判',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const roomId=await startedRoom(mock,3)
+  const current=()=>mock.stores.rooms.get(roomId)
+  current().players[2].isBot=true
+  const key='g_'+roomId
+  mock.stores.games.set(key,{_id:key,version:9,status:'playing',roomId,phase:'play'})
+  const act=(id,action='exitGame',opts={})=>mock.callAs(id,{roomId,action,...opts})
+  assert.equal((await act('stranger')).code,1)
+  assert.equal((await act('u2')).code,1)
+  await act('u1','get',{active:false})
+  await act('u0')
+  assert.equal(current().status,'playing')
+  await act('u0','get',{active:true,rejoin:true})
+  await act('u1')
+  assert.equal(current().status,'playing')
+  await act('u1','get',{active:true})
+  const last=await act('u0')
+  assert.equal(last.data.endedReason,'noHumans')
+  assert.equal(mock.stores.games.get(key).result.type,'aborted')
+  assert.equal(mock.stores.games.get(key).version,10)
+  await act('u0')
+  assert.equal(mock.stores.games.get(key).version,10)
+})
+
+test('旧版遗留的全人机对局首次检查就结束',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const roomId=await startedRoom(mock,2)
+  mock.stores.rooms.get(roomId).players.forEach(p=>{p.isBot=true})
+  const r=await mock.callAs('u0',{action:'get',roomId})
+  assert.equal(r.data.endedReason,'noHumans')
 })

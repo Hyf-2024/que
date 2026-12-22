@@ -19,7 +19,7 @@ function launch(mode,phase,washizu=false) {
   const env = {wx,console,requestAnimationFrame(){},setTimeout(fn,ms){ if(ms===0) fn() },clearTimeout(){},
     require:name=>name.endsWith('game-cloud') ? {
       state:{openid:'u0'},initCloud:async()=>{},getProfile:()=>({nickname:'test'}),
-      callGame:()=>Promise.reject(Error('offline')),callRoom:()=>Promise.reject(Error('offline'))
+      callGame:()=>Promise.reject(Error('offline')),callRoom:e=>e.action==='exitGame'?Promise.resolve({status:'playing'}):Promise.reject(Error('offline'))
     } : imports(name)}
   const example = {}
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../preview/scenarios.js'),'utf8'),
@@ -37,7 +37,7 @@ function launch(mode,phase,washizu=false) {
     touch('End',u,v)
     run('render()')
   }
-  return {run,move,tap:(x,y)=>move(x,y,x,y),texts}
+  return {run,handlers,move,tap:(x,y)=>move(x,y,x,y),texts}
 }
 
 test('十七步可拖入、重排、拖出和自动组牌，保留全部实体牌',()=>{
@@ -107,9 +107,13 @@ test('点击摸牌查看听牌和未见数，横向手动排序不出牌',()=>{
   const {run,tap,move,texts}=launch(4,'play')
   const row=run('handRects')
   const d=row[13]
+  assert.ok(texts.includes('听'))
+  assert.ok(run('readyDiscards(g,g.players[0]).has(33)'))
   tap(d.x+5,d.y+20)
   assert.ok(texts.some(s=>/听 .*未见/.test(s)))
   assert.equal(run('focusType'),33)
+  assert.ok(run('waitInfo.rows.length>0'))
+  assert.ok(texts.some(s=>/^×[0-4]$/.test(s)))
   run('prefs.sort=false')
   try {
     move(row[0].x+5,row[0].y+20,row[2].x+5,row[2].y+20)
@@ -148,7 +152,11 @@ test('各模式、鸣牌、组牌、弹窗均显示当前计时任务',()=>{
     assert.ok(texts.includes('你出牌'))
   }
   assert.ok(launch(2,'build').texts.includes('组牌'))
-  assert.ok(launch(4,'call').texts.includes('请响应'))
+  const call=launch(4,'call')
+  assert.ok(call.texts.includes('你来响应'))
+  assert.match(call.run('responseInfo(g,g.players[0]).tip'),/打.*你可选.*荣和.*碰.*吃/)
+  call.run('g.players[0].options=null;g.callWaiting=[1,2]')
+  assert.match(call.run('responseInfo(g,g.players[0]).tip'),/等待 右家.*对家.*响应/)
 })
 test('瓦西子允许横向拖入摸牌和一键整理，横拖不触发打牌',()=>{
   const {run,move,tap,texts}=launch(4,'play',true)
@@ -222,4 +230,103 @@ test('房主点击空位可新增、改档、确认移除人机，访客不显�
   texts.length=0
   run("room.ownerOpenid='other';render()")
   assert.ok(!texts.includes('＋ 添加人机'))
+})
+
+test('微信常亮跟随对局和前后台，旧机型缺少接口或抛错仍可继续',()=>{
+  const {run,handlers}=launch(4,'play')
+  run("let lights=[];wx.setKeepScreenOn=o=>lights.push(o.keepScreenOn);setScreen('home');setScreen('gameplay')")
+  handlers.onHide()
+  handlers.onShow()
+  run("setScreen('home')")
+  assert.equal(run("lights.join()"),'false,true,false,true,false')
+  run("wx.setKeepScreenOn=()=>{throw Error('unsupported')};setScreen('gameplay');setScreen('home')")
+  run("wx.setKeepScreenOn={};setScreen('gameplay')")
+  assert.equal(run('screen'),'gameplay')
+})
+
+test('掉线关闭旧的房间监听，恢复时重建，过期推送和错误回调不得影响新连接',()=>{
+  const {run,handlers}=launch(4,'play')
+  run(`
+    let streams=[],closes=0
+    wx.cloud={database:()=>({collection:()=>({doc:()=>({watch(opts){
+      streams.push(opts)
+      return {close(){closes++}}
+    }})})})}
+    setTimeout=(fn,ms)=>{if(ms===100)fn()}
+    room.players[0].openid='u0'
+    room.roomId=gameRoomId
+    gamePollAlive=true
+    watchRoom(gameRoomId)
+  `)
+  assert.equal(run('streams.length'),1)
+  handlers.onNetworkStatusChange({isConnected:false})
+  assert.equal(run('closes===1 && !roomWatch && reconnecting'),true)
+  handlers.onNetworkStatusChange({isConnected:true})
+  assert.equal(run('streams.length'),2)
+  run(`
+    let snap={docs:[{openid:'u0',roomId:gameRoomId,view:{...room,version:1234}}]}
+    streams[0].onChange(snap)
+    streams[0].onError()
+  `)
+  assert.equal(run('!!roomWatch && room.version!==1234'),true)
+  run('streams[1].onChange(snap)')
+  assert.equal(run('roomLive && room.version===1234'),true)
+  run('streams[1].onError();watchRoom(gameRoomId)')
+  assert.equal(run('!roomLive && streams.length===2 && !roomWatch'),true)
+  run('retryRoomWatch=0;watchRoom(gameRoomId);streams[1].onError()')
+  assert.equal(run('streams.length===3 && !!roomWatch'),true)
+})
+
+test('四方弃牌从一张到三行大小固定，红五和重复宝牌指示累计',()=>{
+  const {run}=launch(4,'play')
+  assert.equal(run(`(()=>{
+    const L=layout(),drawn=[]
+    drawTileFace=(x,y,w,h)=>drawn.push([x,y,w,h])
+    for(const pos of ['me','top','left','right']){
+      for(const n of [1,6,7,12,13,18]){
+        drawn.length=0
+        g.players[0].discards=Array.from({length:n},(_,i)=>({t:i,riichi:i===1}))
+        drawRiver(g,0,pos,L)
+        if(drawn.length!==n || drawn.some(([x,y,w,h])=>w!==L.rtw || h!==L.rth || x<0 || x+w>GW || y<37 || y+h>GH-L.th-20))return false
+      }
+    }
+    return true
+  })()`),true)
+  assert.equal(run('bonusOf({...g,doraIndicators:[3,3]},{t:4,red:true})'),3)
+})
+
+test('昵称冷启动按账号恢复，换设备可读取，离线改名在重新登录时补写',async t=>{
+  const id=require.resolve('../miniprogram/utils/game-cloud')
+  const storage=new Map(),server=new Map()
+  let account='a'
+  global.wx={
+    getStorageSync:k=>storage.get(k),setStorageSync:(k,v)=>storage.set(k,v),
+    cloud:{init(){},async callFunction({data}){
+      if(data.action==='setNickname')server.set(account,data.nickname)
+      return {result:{code:0,data:{openid:account,nickname:server.get(account)||''}}}
+    }}
+  }
+  t.after(()=>{delete global.wx;delete require.cache[id]})
+  async function launchAgain(){
+    delete require.cache[id]
+    const api=require(id)
+    await api.initCloud()
+    await api.ensureOpenid()
+    return api
+  }
+  let api=await launchAgain()
+  assert.ok(await api.saveNickname('小林'))
+  assert.equal(storage.get('que_profile_a').nickname,'小林')
+  storage.clear()
+  api=await launchAgain()
+  assert.equal(api.getProfile().nickname,'小林')
+  account='b'
+  assert.equal((await launchAgain()).getProfile().nickname,'雀士')
+  account='a'
+  storage.set('que_profile_a',{nickname:'新名字',unsynced:true})
+  api=await launchAgain()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(api.getProfile().nickname,'新名字')
+  assert.equal(server.get('a'),'新名字')
+  assert.equal(storage.get('que_profile_a').unsynced,false)
 })

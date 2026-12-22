@@ -54,7 +54,8 @@ async function playGame(mode) {
 
   while (g.status === 'playing' && steps++ < maxSteps) {
     if (g.phase === 'end') {
-      g = await act(0, { action: 'next' })
+      for (let seat = 0; seat < n; seat++) g = await act(seat, { action: 'next' })
+      if (g.status === 'playing' && g.phase === 'end') throw new Error('全员确认后仍在结算')
       continue
     }
 

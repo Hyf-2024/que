@@ -23,13 +23,14 @@ async function ensureCollection() {
   } catch (err) {
     // 集合已存在时忽略
   }
+  try { await db.createCollection('gameViews') } catch (_) {}
   collectionReady = true
 }
 
 const ROUNDS = ['east', 'south']
 const POINTS = [20000, 25000, 30000]
 const UMA = ['5-10', '10-20', '10-30']
-const TIMES = [3, 5, 10]
+const TIMES = [3, 5, 10, 60, 300]
 const MIN_HAN = [0, 1, 2, 3, 4]
 // 双人十七步：番缚可调到满贯及以上（满贯按 5 番计，役满为 13）
 const MIN_HAN_2P = [0, 1, 2, 3, 4, 5, 6, 8, 11, 13]
@@ -111,6 +112,7 @@ async function lookupRoom(event) {
 
 function publicRoom(room) {
   const view = Object.assign({}, room, { roomId: room._id })
+  delete view.quitSeats
   delete view.roster
   delete view.rematchId
   view.players=room.players.map(p=>Object.assign({},p,{connection:p.isBot?'bot':presence(room,p)}))
@@ -137,15 +139,29 @@ async function create(event, openid) {
     updatedAt: now
   }
   const res = await rooms.add({ data })
+  await pushRoom({...data,_id:res._id})
   return ok({ roomId: res._id, roomNo })
 }
 
 // 所有基于旧快照生成的房间修改都要校验版本，避免同时加入或投票时覆盖。
-function commitRoom(room, change) {
+// 给每位真人推送自己的公开房间快照。rooms 继续仅云函数可读。
+async function pushRoom(r) {
+  const view=publicRoom(r)
+  await Promise.all(r.players.filter(p=>!p.isBot).map(async p=>{
+    try {
+      await db.collection('gameViews').doc('r_'+r._id+'_'+p.openid).set({
+        data:{openid:p.openid,roomId:r._id,updatedAt:Date.now(),view}
+      })
+    } catch (_) { /* 监听不可用时由查询校准 */ }
+  }))
+}
+async function commitRoom(room, change) {
+  const patch=change && {...change.data}
   if (change && change.data.dissolveVote && db.command.set) {
     change.data.dissolveVote=db.command.set(change.data.dissolveVote)
   }
-  return measure('write',()=>writeRoom(room,change))
+  await measure('write',()=>writeRoom(room,change))
+  if(patch) await pushRoom({...room,...patch,version:(room.version||0)+1})
 }
 async function writeRoom(room, change) {
   const version = room.version || 0
@@ -342,10 +358,54 @@ async function manage(event,openid) {
   return ok(publicRoom(await findRoom(event)))
 }
 
+// 仅由显式退出或重新进房改变。切后台和网络波动只改变心跳。
+async function changeSeat(room,openid,quit) {
+  const result=await db.runTransaction(async tx=>{
+    const ref=tx.collection('rooms').doc(room._id)
+    const current=(await ref.get()).data
+    if(!current || current.status!=='playing')return current
+    const p=current.players.find(x=>!x.isBot && x.openid===openid)
+    if(!p)return null
+    const seats=new Set(current.quitSeats || [])
+    if(seats.has(p.seat)===quit)return current
+    if(quit)seats.add(p.seat)
+    else seats.delete(p.seat)
+    const now=Date.now()
+    const patch={quitSeats:[...seats],version:(current.version||0)+1,
+      ['seen'+p.seat]:{id:openid,at:now,away:quit}}
+    if(current.players.every(x=>x.isBot || seats.has(x.seat))){
+      const game=tx.collection('games').doc('g_'+room._id)
+      const g=(await game.get()).data
+      if(g && g.status==='playing')await game.update({data:{
+        status:'end',phase:'end',aborted:true,updatedAt:now,version:(g.version||0)+1,
+        result:{type:'aborted',reason:'所有真人均已退出，房间已解散'}
+      }})
+      Object.assign(patch,{status:'ended',endedReason:'noHumans',endedAt:now})
+    }
+    await ref.update({data:patch})
+    return {...current,...patch}
+  })
+  if(result)await pushRoom(result)
+  return result
+}
+
+async function exitGame(event,openid) {
+  const room=await findRoom(event)
+  if(!room || !room.players.some(p=>p.openid===openid && !p.isBot))return fail('你不在此房间')
+  if(room.status==='waiting')return fail('对局尚未开始')
+  const result=await changeSeat(room,openid,true)
+  return result?ok(publicRoom(result)):fail('房间不存在')
+}
+
 async function get(event,openid) {
   const room = await findRoom(event)
   if (!room) return fail('房间不存在或已结束')
   const player=room.players.find(p=>p.openid===openid)
+  if(player && room.status==='playing' && (room.quitSeats||[]).includes(player.seat)){
+    if(!event.rejoin)return ok(publicRoom(room))
+    const resumed=await changeSeat(room,openid,false)
+    return resumed?ok(publicRoom(resumed)):fail('房间不存在')
+  }
   if (player && room.status!=='ended' && (event.active===true || event.active===false)) {
     const key='seen'+player.seat, last=room[key], now=Date.now()
     const away=!event.active
@@ -521,8 +581,20 @@ async function main(event) {
     action = event.action
     if (action === 'create') await ensureCollection()
     switch (action) {
-      case 'whoami':
-        return ok({ openid: OPENID })
+      case 'whoami': {
+        if(!OPENID)return fail('需要登录')
+        const doc=await db.collection('gameViews').doc('p_'+OPENID).get().catch(()=>null)
+        return ok({openid:OPENID,nickname:doc && doc.data && doc.data.nickname || ''})
+      }
+      case 'setNickname': {
+        if(!OPENID || typeof event.nickname!=='string' || !event.nickname.trim())return fail('昵称不能为空')
+        const nickname=sanitizeProfile(event).nickname
+        await ensureCollection()
+        await db.collection('gameViews').doc('p_'+OPENID).set({data:{openid:OPENID,nickname,updatedAt:Date.now()}})
+        return ok({nickname})
+      }
+      case 'exitGame':
+        return await exitGame(event,OPENID)
       case 'create':
         return await create(event, OPENID)
       case 'join':

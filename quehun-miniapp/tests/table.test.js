@@ -60,3 +60,15 @@ test('手动排序保留旧顺序，新摸牌始终靠右',()=>{
   const hand=tiles([0,1,2,3])
   assert.deepEqual(Table.ordered(hand,[2,5,0,1],3).map(t=>t.id),[2,0,1,3])
 })
+
+test('瓦西子逐家扣除明牌和可见牌，不推算暗牌，听牌明细保留未见零张',()=>{
+  const {g,me,other}=setup()
+  g.settings.washizu=true
+  me.hand=tiles([0,1,2,9,10,11,18,19,20,24,25,26,33,32])
+  other.visibleHand=[{t:33},null]
+  for(const seat of [2,3])g.players.push({seat,discards:[],melds:[],visibleHand:[null,{t:33}]})
+  const waits=()=>Table.analyze(g,me,me.hand.slice(0,13)).rows
+  assert.deepEqual(waits(),[{t:33,left:0}])
+  other.visibleHand[0]=null
+  assert.deepEqual(waits(),[{t:33,left:1}])
+})

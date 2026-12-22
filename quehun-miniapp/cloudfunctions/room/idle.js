@@ -10,24 +10,28 @@ function presence(room, p, now=Date.now()) {
   return !s.away && now-s.at < 25000 ? 'online' : 'offline'
 }
 
+const botsOnly=r=>r && r.status==='playing' && r.players && r.players.length>0 && r.players.every(p=>p.isBot)
+const unconfirmed = r => r && r.status==='playing' && r.nextDeadline && Date.now()>=r.nextDeadline
 async function expire(db, room) {
-  if (!stale(room) && !due(room)) return room
+  if (!stale(room) && !due(room) && !unconfirmed(room) && !botsOnly(room)) return room
   return db.runTransaction(async tx => {
     const ref = tx.collection('rooms').doc(room._id)
     const r = (await ref.get()).data
-    if (!stale(r) && !due(r)) return r
+    if (!stale(r) && !due(r) && !unconfirmed(r) && !botsOnly(r)) return r
     const game = tx.collection('games').doc('g_' + room._id)
     const g = r.status === 'playing' ? (await game.get()).data : null
     const last = g && (g.lastHumanAt || g.updatedAt)
     const now = Date.now()
+    const empty=botsOnly(r)
+    const timeout=unconfirmed(r) && g && g.phase==='end' && g.nextDeadline===r.nextDeadline
     const idle = stale(r) && (!last || now-last>=IDLE)
     const change = { version: (r.version || 0) + 1 }
-    if (!idle && !due(r)) {
+    if (!empty && !timeout && !idle && !due(r)) {
       // 长局同步上次真人动作时间，避免每轮心跳都开启事务。
       if (last && last>r.updatedAt) await ref.update({data:{updatedAt:last}})
       return r
     }
-    if (!idle) {
+    if (!empty && !timeout && !idle) {
       const vote = r.dissolveVote
       const pending = r.players.filter(p=>vote.votes[p.openid]==null)
       const pass = r.players.every(p=>vote.votes[p.openid]!==false) &&
@@ -39,10 +43,10 @@ async function expire(db, room) {
         return Object.assign({},r,change)
       }
     }
-    Object.assign(change,{status:'ended',endedReason:idle?'idle':'dissolved',endedAt:now})
+    Object.assign(change,{status:'ended',endedReason:empty?'noHumans':timeout?'confirmation':idle?'idle':'dissolved',endedAt:now})
     if (g && g.status === 'playing') {
       await game.update({data:{status:'end',phase:'end',aborted:true,updatedAt:now,
-        version:(g.version||0)+1,result:{type:'aborted',reason:idle?'连续 10 分钟无人操作':'投票通过，房间已解散'}}})
+        version:(g.version||0)+1,result:{type:'aborted',reason:empty?'仅剩人机，房间已解散':timeout?'结算等待超过 2 分钟，房间已解散':idle?'连续 10 分钟无人操作':'投票通过，房间已解散'}}})
     }
     await ref.update({data:change})
     return Object.assign({},r,change)

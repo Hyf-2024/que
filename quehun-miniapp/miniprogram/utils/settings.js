@@ -18,8 +18,8 @@ const OPTIONS = {
   },
   thinkTime: {
     label: '思考时间',
-    labels: ['3 秒', '5 秒', '10 秒'],
-    values: [3, 5, 10]
+    labels: ['3 秒', '5 秒', '10 秒', '60 秒', '300 秒'],
+    values: [3, 5, 10, 60, 300]
   },
   minHan: {
     label: '番缚',

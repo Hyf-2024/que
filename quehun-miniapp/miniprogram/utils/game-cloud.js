@@ -14,11 +14,14 @@ const state = {
 const DEFAULT_PROFILE = { nickname: '雀士', avatar: '' }
 const LOCAL_KEY = 'quehun_game_local_rooms'
 
+let identifying=null, editNumber=0, nicknameWrite=Promise.resolve()
+const profileKey=()=>state.openid && !state.localMode?'que_profile_'+state.openid:'profile'
+
 function getProfile() {
   if (state.profile) return state.profile
   let saved = null
   try {
-    saved = wx.getStorageSync('profile')
+    saved = wx.getStorageSync(profileKey()) || (!wx.getStorageSync('que_profile_migrated') && wx.getStorageSync('profile'))
   } catch (err) {}
   state.profile = Object.assign({}, DEFAULT_PROFILE, saved || {})
   return state.profile
@@ -27,9 +30,25 @@ function getProfile() {
 function setProfile(profile) {
   state.profile = Object.assign({}, DEFAULT_PROFILE, profile || {})
   try {
-    wx.setStorageSync('profile', state.profile)
+    wx.setStorageSync(profileKey(), state.profile)
+    if(profileKey()!=='profile')wx.setStorageSync('que_profile_migrated',true)
   } catch (err) {}
   return state.profile
+}
+
+function saveNickname(nickname) {
+  const version=++editNumber
+  const profile=setProfile({...getProfile(),nickname,unsynced:true})
+  nicknameWrite=nicknameWrite.then(async()=>{
+    await ensureOpenid()
+    if(version!==editNumber)return false
+    setProfile(profile)
+    if(state.localMode)return false
+    await callRoom({action:'setNickname',nickname},true)
+    if(version===editNumber)setProfile({...profile,unsynced:false})
+    return true
+  }).catch(()=>false)
+  return nicknameWrite
 }
 
 function readRooms() {
@@ -286,10 +305,20 @@ function initCloud() {
 
 function ensureOpenid() {
   if (state.openid) return Promise.resolve(state.openid)
-  return callRoom({ action: 'whoami' }, true).then(data => {
-    state.openid = (data && data.openid) || ''
+  if(identifying)return identifying
+  const version=editNumber
+  identifying=callRoom({action:'whoami'},true).then(data=>{
+    state.openid=data && data.openid || ''
+    if(state.openid && version===editNumber && !editNumber){
+      state.profile=null
+      const saved=getProfile()
+      if(saved.unsynced)saveNickname(saved.nickname)
+      else if(data.nickname)setProfile({...saved,nickname:data.nickname})
+      else if(saved.nickname!=='雀士')setProfile(saved)
+    }
     return state.openid
-  })
+  }).finally(()=>{identifying=null})
+  return identifying
 }
 
 // 实时监听「本人座位视图」。返回 watcher（用 .close() 关闭）；
@@ -328,4 +357,4 @@ function watchGameView(roomId, openid, onChange, onDisconnect) {
   }
 }
 
-module.exports = { state, getProfile, setProfile, callRoom, callGame, initCloud, ensureOpenid, watchGameView }
+module.exports = { state, getProfile, setProfile, saveNickname, callRoom, callGame, initCloud, ensureOpenid, watchGameView }
