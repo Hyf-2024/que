@@ -400,3 +400,42 @@ test('旧版遗留的全人机对局首次检查就结束',async t=>{
   const r=await mock.callAs('u0',{action:'get',roomId})
   assert.equal(r.data.endedReason,'noHumans')
 })
+
+test('主动退出写入托管标志，切后台不托管，按房号重新进房解除',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const roomId=await startedRoom(mock,3)
+  const id='g_'+roomId
+  const players=mock.stores.rooms.get(roomId).players
+  mock.stores.games.set(id,{_id:id,roomId,status:'playing',version:9,phase:'play',players})
+  const seat=()=>mock.stores.games.get(id).players[1]
+  await mock.callAs('u1',{action:'get',roomId,active:false})
+  assert.ok(!seat().away)
+  await mock.callAs('u1',{action:'exitGame',roomId})
+  assert.ok(seat().away && seat().hosting)
+  await mock.callAs('u1',{action:'get',roomId,rejoin:true})
+  assert.ok(!seat().away && !seat().hosting)
+})
+
+test('快捷消息限制成员、选项和发送间隔',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const roomId=await startedRoom(mock,3)
+  const send=(who,messageId)=>mock.callAs(who,{roomId,action:'message',messageId})
+  assert.notEqual((await send('outside',1)).code,0)
+  assert.notEqual((await send('u1',8)).code,0)
+  assert.equal((await send('u1',1)).data.chat.seat,1)
+  assert.notEqual((await send('u1',2)).code,0)
+  assert.equal((await send('u2',2)).code,0)
+})
+
+test('三麻建房保留自选规则，非法时限回退，新四人房不启用拔北',async t=>{
+  const mock=createRoomMock()
+  t.after(mock.restore)
+  const create=async mode=>mock.stores.rooms.get((await mock.callAs('host'+mode,{action:'create',mode,
+    settings:{thinkTime:40,ronTime:15,callTime:90,abortive:false,tenpaiRepeat:false,chi3:true,nuki:true}})).data.roomId).settings
+  const s=await create(3)
+  assert.deepEqual([s.thinkTime,s.ronTime,s.callTime],[40,15,5])
+  assert.ok(s.chi3 && s.nuki && !s.abortive && !s.tenpaiRepeat)
+  assert.equal((await create(4)).nuki,false)
+})

@@ -9,6 +9,7 @@ function remaining(g, me) {
   if (pool) me.pool.forEach(take)
   else (me.hand || []).concat(me.queue || []).forEach(take)
   for (const p of g.players) {
+    if(p.north)left[30]=Math.max(0,left[30]-p.north)
     if (!pool || me.seat !== p.seat) p.discards.forEach(d => { if (!d.called) take(d) })
     p.melds.forEach(m => m.tiles.forEach(take))
     if (p.seat!==me.seat && p.visibleHand) p.visibleHand.forEach(tile=>{ if(tile) take(tile) })
@@ -22,8 +23,7 @@ function analyze(g, me, hand) {
   const types = M.typesOf(hand)
   if (hand.length !== 13 - 3 * melds.length) return { waits: [], rows: [], sh: null }
   const left = remaining(g, me)
-  const owned = M.countsOf(hand.concat(...melds.map(m => m.tiles)))
-  const waits = M.waitsOf(types, melds.length).filter(t => owned[t] < 4 && !(g.mode === 3 && t > 0 && t < 8))
+  const waits = M.legalWaits(hand,melds,g.mode)
   const rows = waits.map(t => {
     const row = { t, left: left[t] }
     if (g.mode === 2) {

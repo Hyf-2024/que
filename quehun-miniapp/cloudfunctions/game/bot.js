@@ -4,81 +4,18 @@ const simple = t => t < 27 && t % 9 !== 0 && t % 9 !== 8
 const closed = melds => melds.every(m => m.type === 'ankan')
 const meldTiles = melds => melds.flatMap(m => m.tiles)
 
-// 同一次决策中，许多候选只差一张牌。按花色复用拆解结果，结束后释放缓存。
-// 每组状态为 [面子数，是否留出雀头，最大搭子数]，相同面子与雀头只保留搭子最多的情况。
-function makeShanten() {
-  const cache=new Map()
-  const empty=[[0,0,0]]
-  function shapes(a,honor){
-    let key=honor?1:0
-    for(const n of a)key=key*5+n
-    if(honor)key+=5**9
-    const cached=cache.get(key)
-    if(cached)return cached
-    const i=a.findIndex(n=>n>0)
-    if(i<0)return empty
-    const table=Array(10).fill(-1)
-    function add(take,m,h,d){
-      for(const j of take)a[j]--
-      for(const [sets,head,partial] of shapes(a,honor)){
-        if(sets+m>4 || head+h>1) continue
-        const index=sets+m+5*(head+h)
-        table[index]=Math.max(table[index],partial+d)
-      }
-      for(const j of take)a[j]++
-    }
-    add([i],0,0,0)
-    if(a[i]>=2){
-      add([i,i],0,1,0)
-      add([i,i],0,0,1)
-    }
-    if(a[i]>=3)add([i,i,i],1,0,0)
-    if(!honor){
-      if(a[i+1])add([i,i+1],0,0,1)
-      if(a[i+2])add([i,i+2],0,0,1)
-      if(a[i+1]&&a[i+2])add([i,i+1,i+2],1,0,0)
-    }
-    const list=[]
-    table.forEach((d,j)=>{if(d>=0)list.push([j%5,Number(j>=5),d])})
-    cache.set(key,list)
-    return list
-  }
-  return (types,open)=>{
-    const counts=M.countsOf(types)
-    let best=8
-    if(!open){
-      let pairs=0,distinct=0,terminals=0,hasPair=0
-      for(let t=0;t<34;t++)if(counts[t]){
-        distinct++
-        if(counts[t]>=2)pairs++
-        if(!simple(t)){
-          terminals++
-          if(counts[t]>=2)hasPair=1
-        }
-      }
-      best=Math.min(6-pairs+Math.max(0,7-distinct),13-terminals-hasPair)
-    }
-    const groups=[0,9,18,27].map(i=>shapes(counts.slice(i,i+9),i===27))
-    function combine(i,m,h,d){
-      if(i===4){
-        best=Math.min(best,8-2*m-h-Math.min(d,4-m))
-        return
-      }
-      for(const [n,p,k] of groups[i]){
-        if(m+n<=4 && h+p<=1)combine(i+1,m+n,h+p,d+k)
-      }
-    }
-    combine(0,open,0,0)
-    return best
-  }
-}
+const {makeShanten}=M
 
 function strategy(p, table) {
   const {mode, bakaze, jikaze, indicators, fantaan, minHan, opponents, visible} = table
   const left = M.countsOf(visible).map((n,t) => mode === 3 && t > 0 && t < 8 ? 0 : Math.max(0,4-n))
   const easy = p.difficulty==='easy', hard = p.difficulty==='hard'
   const shanten = hard ? makeShanten() : M.shantenOf
-  const threats = easy ? [] : opponents.filter(q => q.riichi)
+  const closing=table.wallCount<=20
+  const lead=p.score-Math.max(...opponents.map(q=>q.score??p.score))
+  const protect=hard && table.late && lead>=3900
+  const chase=hard && table.late && lead<=-8000
+  const threats = easy ? [] : opponents.filter(q => q.riichi || hard && closing && q.open>=3)
   const honors = [27+bakaze,27+jikaze,31,32,33]
   const dora = indicators.map(i => M.doraOf(i,mode))
   const bonus = tile => Number(!!tile.red) + dora.filter(t => t === tile.t).length
@@ -101,7 +38,7 @@ function strategy(p, table) {
     const score = M.score({
       handTiles: hand.concat({t}), handTypes: M.typesOf(hand).concat(t),
       melds, winTile:t, tsumo:false, dealer: jikaze===0,
-      ctx:{mode,bakaze,jikaze,fantaan,doraIndicators:indicators}
+      ctx:{mode,bakaze,jikaze,fantaan,north:p.north||0,doraIndicators:indicators}
     })
     return score.han >= minHan && score.yaku.some(y => y.name !== '宝牌')
   }
@@ -109,7 +46,7 @@ function strategy(p, table) {
   function evaluate(hand, melds, discard) {
     const types = M.typesOf(hand)
     const sh = shanten(types, melds.length)
-    const waits = sh <= 0 ? M.waitsOf(types, melds.length) : []
+    const waits = sh <= 0 ? M.legalWaits(hand,melds,mode) : []
     const furiten = waits.some(t => t===discard?.t || ownRiver.has(t))
     let outs = 0
     for (const t of waits) {
@@ -163,7 +100,8 @@ function strategy(p, table) {
         else keep += [t-k,u+k].reduce((n,x) => n+(Math.floor(x/9)===Math.floor(t/9)?left[x]:0),0)*0.65
       }
       const danger = hard ? risk(t) : threats.length-safe(t)
-      const penalty = danger * (v.sh>=2 ? 155 : v.sh===1 ? (hard?68:42) : 12)
+      const defense=hard?(protect?1.8:chase ? .65 : 1)*(closing?1.3:1):1
+      const penalty = defense * danger * (v.sh>=2 ? 155 : v.sh===1 ? (hard?68:42) : 12)
       const cost = easy ? 30*v.sh + (counts[t]>1?5:0) + (simple(t)?2:0) + (v.viable?0:25)
         : 100*v.sh + keep + penalty - (hard?5:4)*v.outs + (v.furiten?32:0) + (v.viable?0:110)
       const candidate={...v,cost,tile}
@@ -194,9 +132,9 @@ function strategy(p, table) {
       return {tileId:tile?.id}
     }
     if (p.riichi) return {tileId:p.drawnId}
-    const best = select(p.hand,p.melds,p.botAvoid,true) || select(p.hand,p.melds)
+    const best = select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true) || select(p.hand,p.melds,p.forbidden)
     return {tileId:best?.tile.id, riichi:!!best && closed(p.melds) && p.score>=1000 &&
-      best.outs>0 && !best.furiten && table.wallCount>=4}
+      best.outs>0 && !best.furiten && table.wallCount>=4 && !(protect && threats.length && best.outs<4)}
   }
 
   function call(tile, opts) {

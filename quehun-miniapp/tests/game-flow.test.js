@@ -238,3 +238,14 @@ test('实时视图：每次落库按座位生成 gameViews，且不含他人手�
   assert.equal(otherView.players[dealer].hand, undefined)
   mock.restore()
 })
+
+test('非三麻不能拔北，托管要求明确开关且可取消',async t=>{
+  const mock=createCloudMock()
+  t.after(mock.restore)
+  const {roomId,game}=await initGame(mock)
+  const act=(action,enabled)=>mock.callAs('u'+game.turn,{roomId,action,enabled})
+  assert.notEqual((await act('north')).code,0)
+  assert.notEqual((await act('delegate','yes')).code,0)
+  assert.equal((await act('delegate',true)).data.players[game.turn].delegated,true)
+  assert.equal((await act('delegate',false)).data.players[game.turn].delegated,false)
+})

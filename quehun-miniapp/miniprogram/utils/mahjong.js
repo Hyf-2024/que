@@ -131,8 +131,13 @@ function waitsOf(types, meldCount) {
   return res
 }
 
-function isTenpai(hand, melds) {
-  return waitsOf(typesOf(hand), melds.length).length > 0
+// 只扣本人已经占用的实体牌。其他人的公开牌耗尽不影响流局听牌资格。
+function legalWaits(hand, melds=[], mode=4) {
+  const own=countsOf(hand.concat(...melds.map(m=>m.tiles)))
+  return waitsOf(typesOf(hand),melds.length).filter(t=>own[t]<4 && !(mode===3 && t>0 && t<8))
+}
+function isTenpai(hand, melds, mode) {
+  return legalWaits(hand, melds, mode).length > 0
 }
 
 // 向听数：-1 已和牌，0 听牌，1 一向听……（不含副露时传 13 张；含副露时传剩余手牌）
@@ -184,6 +189,75 @@ function shantenOf(handTypes, meldCount) {
   for (let i = 0; i < 34; i++) if (c[i] >= 1) lone = true
   if (lone) best = Math.min(best, 2 * need - search(c, 0, 0))
   return best
+}
+
+// 同一次决策中，许多候选只差一张牌。按花色复用拆解结果，结束后释放缓存。
+// 每组状态为 [面子数，是否留出雀头，最大搭子数]，相同面子与雀头只保留搭子最多的情况。
+function makeShanten() {
+  const cache=new Map()
+  const empty=[[0,0,0]]
+  function shapes(a,honor){
+    let key=honor?1:0
+    for(const n of a)key=key*5+n
+    if(honor)key+=5**9
+    const cached=cache.get(key)
+    if(cached)return cached
+    const i=a.findIndex(n=>n>0)
+    if(i<0)return empty
+    const table=Array(10).fill(-1)
+    function add(take,m,h,d){
+      for(const j of take)a[j]--
+      for(const [sets,head,partial] of shapes(a,honor)){
+        if(sets+m>4 || head+h>1) continue
+        const index=sets+m+5*(head+h)
+        table[index]=Math.max(table[index],partial+d)
+      }
+      for(const j of take)a[j]++
+    }
+    add([i],0,0,0)
+    if(a[i]>=2){
+      add([i,i],0,1,0)
+      add([i,i],0,0,1)
+    }
+    if(a[i]>=3)add([i,i,i],1,0,0)
+    if(!honor){
+      if(a[i+1])add([i,i+1],0,0,1)
+      if(a[i+2])add([i,i+2],0,0,1)
+      if(a[i+1]&&a[i+2])add([i,i+1,i+2],1,0,0)
+    }
+    const list=[]
+    table.forEach((d,j)=>{if(d>=0)list.push([j%5,Number(j>=5),d])})
+    cache.set(key,list)
+    return list
+  }
+  return (types,open)=>{
+    const counts=countsOf(types)
+    let best=8
+    if(!open){
+      let pairs=0,distinct=0,terminals=0,hasPair=0
+      for(let t=0;t<34;t++)if(counts[t]){
+        distinct++
+        if(counts[t]>=2)pairs++
+        if(t>=27 || t%9===0 || t%9===8){
+          terminals++
+          if(counts[t]>=2)hasPair=1
+        }
+      }
+      best=Math.min(6-pairs+Math.max(0,7-distinct),13-terminals-hasPair)
+    }
+    const groups=[0,9,18,27].map(i=>shapes(counts.slice(i,i+9),i===27))
+    function combine(i,m,h,d){
+      if(i===4){
+        best=Math.min(best,8-2*m-h-Math.min(d,4-m))
+        return
+      }
+      for(const [n,p,k] of groups[i]){
+        if(m+n<=4 && h+p<=1)combine(i+1,m+n,h+p,d+k)
+      }
+    }
+    combine(0,open,0,0)
+    return best
+  }
 }
 
 // ---------- 可执行的鸣牌 ----------
@@ -266,6 +340,8 @@ function calcYaku(opts) {
   if (ctx.riichi && ctx.uraIndicators) {
     ctx.uraIndicators.forEach(ind => { doraCount += c[doraOf(ind, mode)] || 0 })
   }
+  // 好友局拔北固定每张一番，不能代替役。
+  if(mode===3)doraCount+=ctx.north||0
   if (doraCount) add('宝牌', doraCount)
 
   if (all.every(t => t < 27 && t % 9 !== 0 && t % 9 !== 8)) {
@@ -448,23 +524,28 @@ function canRiichiKan(before, count, tile) {
 function calcFu(opts) {
   if (opts.shape === undefined) return score(opts).fu
   const { shape, melds, tsumo, ctx, ronSet, wait } = opts
-  if (!shape) return isSevenPairs(countsOf(opts.handTypes)) ? 25 : 0
+  const parts=opts.parts || []
+  function plus(name,fu){parts.push({name,fu});return fu}
+  if (!shape) return isSevenPairs(countsOf(opts.handTypes)) ? plus('七对子',25) : 0
   const closed = melds.every(m => m.type === 'ankan')
-  if (wait === 'open' && calcYaku(opts).yaku.some(y => y.name === '平和')) return tsumo ? 20 : 30
-  let fu = 20 + (tsumo ? 2 : closed ? 10 : 0)
-  if (['single', 'edge', 'middle'].includes(wait)) fu += 2
+  if (wait === 'open' && calcYaku(opts).yaku.some(y => y.name === '平和')) return tsumo ? plus('平和自摸',20) : plus('平和荣和',30)
+  let fu = plus('底符',20) + (tsumo ? plus('自摸',2) : closed ? plus('门前荣和',10) : 0)
+  if (['single', 'edge', 'middle'].includes(wait)) fu += plus(({single:'单骑',edge:'边张',middle:'嵌张'})[wait],2)
   const h = shape.head
-  if (h >= 31) fu += 2
-  if (h === 27 + (ctx.bakaze || 0)) fu += 2
-  if (h === 27 + (ctx.jikaze || 0)) fu += 2
+  if (h >= 31) fu += plus('三元牌雀头',2)
+  if (h === 27 + (ctx.bakaze || 0)) fu += plus('场风雀头',2)
+  if (h === 27 + (ctx.jikaze || 0)) fu += plus('自风雀头',2)
   for (const m of shape.melds.concat(melds)) {
     if (m.type === 'chi' || m.type === 'run') continue
     const t = typesOf(m.tiles)[0]
     const hidden = m.type === 'ankan' || (m.type === 'set' && m !== ronSet)
     const terminal = t >= 27 || t % 9 === 0 || t % 9 === 8
-    fu += (hidden ? 4 : 2) * (terminal ? 2 : 1) * (m.tiles.length === 4 ? 4 : 1)
+    fu += plus((terminal?'幺九':'中张')+(hidden?'暗':'明')+(m.tiles.length===4?'杠':'刻'),
+      (hidden ? 4 : 2) * (terminal ? 2 : 1) * (m.tiles.length === 4 ? 4 : 1))
   }
-  return Math.max(30, Math.ceil(fu / 10) * 10)
+  const total=Math.max(30,Math.ceil(fu/10)*10)
+  if(total>fu)plus(fu===20?'副露最低符':'进位',total-fu)
+  return total
 }
 
 function score(opts) {
@@ -496,6 +577,7 @@ function score(opts) {
 function scoreShape(opts) {
   const y = calcYaku(opts)
   const open = (opts.melds || []).some(m => m.type !== 'ankan')
+  const parts=[]
   let fu = 0
   let base = 0
   let label = ''
@@ -516,7 +598,7 @@ function scoreShape(opts) {
     base = 3000
     label = '跳满'
   } else {
-    fu = calcFu(opts)
+    fu = calcFu({...opts,parts})
     const raw = fu * Math.pow(2, 2 + y.han)
     if (y.han >= 5 || (y.han === 4 && fu >= 40) || (y.han === 3 && fu >= 70)) {
       base = 2000
@@ -536,7 +618,7 @@ function scoreShape(opts) {
   } else {
     payments = { ron: round100(base * (dealer ? 6 : 4)) }
   }
-  return { han: y.han, fu, yaku: y.yaku, yakuman: y.yakuman, base, label, dealer, payments }
+  return { han: y.han, fu, parts, yaku: y.yaku, yakuman: y.yakuman, base, label, dealer, payments }
 }
 
 // ---------- 座位与风 ----------
@@ -589,10 +671,10 @@ function pickTenpai(pool) {
 }
 
 module.exports = {
-  pickTenpai,
+  makeShanten, pickTenpai,
   HONORS, SUITS, MODE_NAME, tileName,
   buildWall, countsOf, typesOf,
-  isKokushi, isWin, waitsOf, isTenpai, shantenOf, decompose,
+  isKokushi, isWin, waitsOf, legalWaits, isTenpai, shantenOf, decompose,
   chiOptions, ponOption, kanOption, ankanOptions, kakanOptions,
   calcYaku, calcFu, score, doraOf, canRiichiKan,
   seatWind, windName

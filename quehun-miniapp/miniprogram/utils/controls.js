@@ -14,7 +14,7 @@ function automatic(g, me, flags) {
 }
 
 // 只把系统安全区用于布局。右上角胶囊仅限制顶部工具栏，不裁切整列。
-function viewport(sys,menu) {
+function viewport(sys,menu,zoom=1) {
   const w=Number(sys.windowWidth)||568, h=Number(sys.windowHeight)||320
   const safe=sys.safeArea||{}
   // 部分设备旋转或进入分屏后仍会返回旧屏幕的安全区坐标。
@@ -22,7 +22,7 @@ function viewport(sys,menu) {
   const left=inset(safe.left,w), top=inset(safe.top,h)
   const right=w-inset(w-safe.right,w), bottom=h-inset(h-safe.bottom,h)
   const usableW=right-left, usableH=bottom-top
-  const scale=Math.min(usableW/568,usableH/320,Math.max(1,Math.min(usableW/656,usableH/356)))
+  const scale=Math.min(usableW/568,usableH/320,Math.max(1,Math.min(usableW/656,usableH/356))*zoom)
   const width=usableW/scale, height=usableH/scale
   const covered=menu && menu.height>0 && menu.top>=0 && menu.top<h*.25 &&
     menu.left>w*.65 && menu.left<w && menu.top+menu.height>top

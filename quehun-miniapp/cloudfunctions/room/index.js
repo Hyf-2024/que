@@ -30,7 +30,7 @@ async function ensureCollection() {
 const ROUNDS = ['east', 'south']
 const POINTS = [20000, 25000, 30000]
 const UMA = ['5-10', '10-20', '10-30']
-const TIMES = [3, 5, 10, 60, 300]
+const TIMES = [3, 5, 10, 20, 30, 40, 60, 300]
 const MIN_HAN = [0, 1, 2, 3, 4]
 // 双人十七步：番缚可调到满贯及以上（满贯按 5 番计，役满为 13）
 const MIN_HAN_2P = [0, 1, 2, 3, 4, 5, 6, 8, 11, 13]
@@ -43,7 +43,14 @@ const DEFAULT_SETTINGS = {
   uma: '5-10',
   fantaan: true,
   redFives: true,
-  thinkTime: 5,
+  thinkTime: 20,
+  callTime: 5,
+  ronTime: 10,
+  kuikae: true,
+  nuki: false,
+  chi3: false,
+  tenpaiRepeat: true,
+  abortive: true,
   minHan: 0,
   buildTime: 180
 }
@@ -66,6 +73,10 @@ function sanitizeSettings(input, mode) {
   if (typeof input.fantaan === 'boolean') s.fantaan = input.fantaan
   if (typeof input.redFives === 'boolean') s.redFives = input.redFives
   if (TIMES.indexOf(Number(input.thinkTime)) >= 0) s.thinkTime = Number(input.thinkTime)
+  if([3,5,10].includes(input.callTime))s.callTime=input.callTime
+  if([5,10,15,20].includes(input.ronTime))s.ronTime=input.ronTime
+  if(mode!==2)for(const key of ['kuikae','tenpaiRepeat','abortive',...(mode===3?['nuki','chi3']:[])])
+    if(typeof input[key]==='boolean')s[key]=input[key]
   const hanList = mode === 2 ? MIN_HAN_2P : MIN_HAN
   if (hanList.indexOf(Number(input.minHan)) >= 0) s.minHan = Number(input.minHan)
   if (BUILD_TIMES.indexOf(Number(input.buildTime)) >= 0) s.buildTime = Number(input.buildTime)
@@ -373,14 +384,17 @@ async function changeSeat(room,openid,quit) {
     const now=Date.now()
     const patch={quitSeats:[...seats],version:(current.version||0)+1,
       ['seen'+p.seat]:{id:openid,at:now,away:quit}}
+    const game=tx.collection('games').doc('g_'+room._id)
+    const g=(await game.get()).data
     if(current.players.every(x=>x.isBot || seats.has(x.seat))){
-      const game=tx.collection('games').doc('g_'+room._id)
-      const g=(await game.get()).data
       if(g && g.status==='playing')await game.update({data:{
         status:'end',phase:'end',aborted:true,updatedAt:now,version:(g.version||0)+1,
         result:{type:'aborted',reason:'所有真人均已退出，房间已解散'}
       }})
       Object.assign(patch,{status:'ended',endedReason:'noHumans',endedAt:now})
+    } else if(g?.status==='playing' && g.players?.some(q=>q.openid===openid)) {
+      const players=g.players.map(q=>q.openid===openid?{...q,away:quit,hosting:quit,delegate:false}:q)
+      await game.update({data:{players,updatedAt:now,version:(g.version||0)+1,moveVersion:g.moveVersion??g.version??0}})
     }
     await ref.update({data:patch})
     return {...current,...patch}
@@ -389,6 +403,19 @@ async function changeSeat(room,openid,quit) {
   return result
 }
 
+// 预设短语与表情。限频与投票、托管分离，不改变对局计时。
+async function sendMessage(event,openid){
+  const room=await findRoom(event)
+  const p=room && room.players.find(p=>!p.isBot && p.openid===openid)
+  if(!p || room.status!=='playing' || room.quitSeats?.includes(p.seat))return fail('请先进入对局')
+  const id=event.messageId
+  if(!Number.isInteger(id) || id<0 || id>=8)return fail('请选择快捷消息')
+  const now=Date.now(),key='chatAt'+p.seat
+  if(room[key] && now-room[key]<3000)return fail('请稍后再发送')
+  const chat={id,seat:p.seat,at:now}
+  await commitRoom(room,{data:{chat,[key]:now}})
+  return ok({...publicRoom(room),chat,version:(room.version||0)+1})
+}
 async function exitGame(event,openid) {
   const room=await findRoom(event)
   if(!room || !room.players.some(p=>p.openid===openid && !p.isBot))return fail('你不在此房间')
@@ -593,6 +620,8 @@ async function main(event) {
         await db.collection('gameViews').doc('p_'+OPENID).set({data:{openid:OPENID,nickname,updatedAt:Date.now()}})
         return ok({nickname})
       }
+      case 'message':
+        return await sendMessage(event,OPENID)
       case 'exitGame':
         return await exitGame(event,OPENID)
       case 'create':

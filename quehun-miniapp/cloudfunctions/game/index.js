@@ -11,6 +11,7 @@ const { expire, IDLE } = require('./idle')
 let gameViews = null
 try { gameViews = db.collection('gameViews') } catch (err) { gameViews = null }
 const M = require('./mahjong')
+const Replay=require('./replay')
 const { randomInt } = require('crypto')
 
 // 每类独立抽出一张不透明牌，红五与其他牌的概率一致。牌池没有摸牌顺序。
@@ -89,7 +90,7 @@ function isDealer(g, seat) {
 
 // 对指定玩家，当前能否自摸
 function firstTurn(g, p) {
-  return g.mode !== 2 && !p.discards.length && g.players.every(q => !q.melds.length)
+  return g.mode !== 2 && !g.players.some(q=>q.north) && !p.discards.length && g.players.every(q => !q.melds.length)
 }
 
 function whyDenied(g, sc) {
@@ -107,7 +108,7 @@ function tsumoCheck(g, p, info) {
     melds: p.melds,
     ctx: {
       mode: g.mode, bakaze: g.round.bakaze, jikaze: jikazeOf(g, p.seat),
-      riichi: p.riichi, doubleRiichi: p.doubleRiichi, ippatsu: p.ippatsu,
+      north:p.north||0, riichi: p.riichi, doubleRiichi: p.doubleRiichi, ippatsu: p.ippatsu,
       tsumo: true, rinshan: p.rinshan, houtei: !p.rinshan && g.wall.length === 0,
       tenhou: firstTurn(g, p) && isDealer(g, p.seat),
       chihou: firstTurn(g, p) && !isDealer(g, p.seat),
@@ -135,7 +136,7 @@ function ronCheck(g, p, tile, ctxExtra, explain=false) {
     melds: p.melds,
     ctx: Object.assign({
       mode: g.mode, bakaze: g.round.bakaze, jikaze: jikazeOf(g, p.seat),
-      riichi: p.riichi, doubleRiichi: p.doubleRiichi, ippatsu: p.ippatsu,
+      north:p.north||0, riichi: p.riichi, doubleRiichi: p.doubleRiichi, ippatsu: p.ippatsu,
       tsumo: false, houtei: g.mode !== 2 && g.wall.length === 0, chankan: false,
       doraIndicators: g.doraIndicators, uraIndicators: p.riichi ? g.uraIndicators : [],
       fantaan: g.settings.fantaan
@@ -155,11 +156,11 @@ function furitenReason(p) {
   return ''
 }
 function canAbortNine(g,p) {
-  if (g.phase!=='play' || g.turn!==p.seat || p.drawnId==null || !firstTurn(g,p)) return false
+  if (g.settings.abortive===false || g.phase!=='play' || g.turn!==p.seat || p.drawnId==null || !firstTurn(g,p)) return false
   return new Set(M.typesOf(p.hand).filter(t=>t>=27 || t%9===0 || t%9===8)).size>=9
 }
 function abortAfterDiscard(g) {
-  if (g.mode===2) return ''
+  if (g.mode===2 || g.settings.abortive===false) return ''
   if (g.kanCount===4 && g.players.filter(p=>p.melds.some(m=>['ankan','kan','kakan'].includes(m.type))).length>1) return '四杠散了'
   if (g.mode!==4) return ''
   if (g.players.every(p=>p.riichi)) return '四家立直'
@@ -183,9 +184,22 @@ function callOptions(g, discard, ronOnly) {
         const chi = M.chiOptions(types, discard.tile.t, g.mode)
         if (chi.length) o.chi = chi
       }
-      if (seatCount(g.mode) === 3 && (p.seat - discard.seat + 3) % 3 === 1) {
+      if (g.settings.chi3!==false && seatCount(g.mode) === 3 && (p.seat - discard.seat + 3) % 3 === 1) {
         const chi = M.chiOptions(types, discard.tile.t, g.mode)
         if (chi.length) o.chi = chi
+      }
+    }
+    if(g.settings.kuikae){
+      const canFollow=(kind,types)=>{
+        const rest=p.hand.slice()
+        for(const t of types)rest.splice(rest.findIndex(x=>x.t===t),1)
+        const blocked=forbidden(kind,discard.tile.t,[discard.tile.t,...types])
+        return rest.some(tile=>!blocked.includes(tile.t))
+      }
+      if(o.pon && !canFollow('pon',[discard.tile.t,discard.tile.t]))delete o.pon
+      if(o.chi){
+        o.chi=o.chi.filter(run=>canFollow('chi',run.filter(t=>t!==discard.tile.t)))
+        if(!o.chi.length)delete o.chi
       }
     }
     if (Object.keys(o).length) opts[p.seat] = o
@@ -207,7 +221,7 @@ function settle(g, type, winners, ctx) {
   } else if (type === 'ryuukyoku') {
     // 听牌方和未听牌方分别平分同一笔听牌费。
     const tenpai = {}
-    g.players.forEach(p => { tenpai[p.seat] = M.isTenpai(p.hand, p.melds) })
+    g.players.forEach(p => { tenpai[p.seat] = M.isTenpai(p.hand, p.melds,g.mode) })
     const tenpaiSeats = g.players.filter(p => tenpai[p.seat])
     const noten = g.players.length - tenpaiSeats.length
     if (noten && tenpaiSeats.length) {
@@ -241,6 +255,7 @@ function settle(g, type, winners, ctx) {
     g.players.forEach(q => { q.score += deltas[q.seat] })
     result = {
       type, winnerSeat: p.seat, fromSeat: ctx ? ctx.fromSeat : undefined, tile: ctx ? ctx.tile : undefined,
+      parts:sc.parts,base:sc.base,payments:sc.payments,honba:g.round.honba,sticks,north:p.north||0,
       han: sc.han, fu: sc.fu, label: sc.label, yaku: sc.yaku, yakuman: sc.yakuman, deltas, dealer
     }
   }
@@ -282,7 +297,7 @@ function finalize(g) {
   g.result.final = rank.map((p, i) => {
     const bonus = i ? 0 : n * (target - g.settings.initialPoints)
     const points = (p.score - target + bonus + uma[i] * 1000) / 1000
-    return { seat: p.seat, rank: i + 1, points, uma: uma[i], pool: i ? 0 : pool }
+    return { seat: p.seat, rank: i + 1, points, target, bonus, uma: uma[i], pool: i ? 0 : pool }
   })
 }
 
@@ -302,7 +317,7 @@ function nextRound(g) {
     players: g.players.map(({ seat, nickname, score }) => ({ seat, nickname, score }))
   }
   const dealerContinues = r.type === 'ryuukyoku'
-    ? r.abortive || (g.mode !== 2 && r.tenpai && r.tenpai[g.dealer])
+    ? r.abortive || (g.settings.tenpaiRepeat!==false && g.mode !== 2 && r.tenpai && r.tenpai[g.dealer])
     : r.winnerSeat === g.dealer
   const totalRounds = (g.mode === 3 ? 3 : 4) * (g.settings.rounds === 'south' ? 2 : 1)
   if (dealerContinues) {
@@ -339,7 +354,10 @@ function dealRound(g) {
     p.furiten = false
     p.tempFuriten = false
     p.rinshan = false
+    p.north=0
+    p.forbidden=[]
     p.noWin = ''
+    p.hosting=delegated(p)
     delete p.botAvoid
     p.buildDone = false
     p.drawnId = null
@@ -359,7 +377,9 @@ function dealRound(g) {
     players.forEach(p => { p.pool = wall.splice(0, 34) })
     g.wall = wall
     g.doraIndicators = [wall[wall.length - 1].t]
+    g.record=null
     g.phase = 'build'
+    g.buildVersion=g.log.length ? (g.version||0)+1 : 0
     g.turn = g.dealer
     g.countdown = g.settings.buildTime || 180
     g.buildDeadline = Date.now() + g.countdown * 1000
@@ -384,9 +404,11 @@ function dealRound(g) {
   g.turn = g.dealer
   // 庄家先摸一张
   const d = players[g.dealer]
+  Replay.start(g)
   const first = takeTile(g)
   d.hand.push(first)
   d.drawnId = first.id
+  Replay.event(g,'draw',d,first)
   g.phase = 'play'
   log(g, { type: 'deal', mode: g.mode })
 }
@@ -410,6 +432,7 @@ function advanceTurn(g) {
   if (!p.riichi) p.tempFuriten = false
   p.hand.push(drawn)
   p.drawnId = drawn.id
+  Replay.event(g,'draw',p,drawn)
   g.phase = 'play'
 }
 
@@ -448,6 +471,7 @@ function resolveWindow(g) {
     const tile = w.discard.tile
     const from=g.players[w.discard.seat]
     if (w.kanMove) {
+      Replay.event(g,'robbed',from,tile)
       from.hand=from.hand.filter(t=>t.id!==tile.id)
       from.drawnId=null
     } else if (tile.riichi && g.mode!==2) {
@@ -509,6 +533,7 @@ function drawRinshan(g, p) {
   g.players.forEach(q => { q.ippatsu = false })
   g.doraIndicators.push(g.deadWall[4 + 2 * g.kanCount].t)
   g.uraIndicators.push(g.deadWall[5 + 2 * g.kanCount].t)
+  Replay.event(g,'rinshan',p,tile)
   g.phase = 'play'
   g.turn = p.seat
 }
@@ -545,11 +570,40 @@ function applyKan(g, me, event, confirmed=false) {
   me.hand=me.hand.filter(x=>x.t!==t)
   if (concealed) me.melds.push({type:'ankan',tiles,from:me.seat})
   else { meld.tiles.push(tile); meld.type='kakan' }
+  Replay.event(g,action,me,tile,concealed?tiles:meld.tiles)
   log(g,{type:'kan',seat:me.seat,kind:action,tileType:t})
   drawRinshan(g,me)
   return null
 }
 
+function forbidden(kind,t,types){
+  if(kind==='kan')return []
+  const result=[t]
+  if(kind==='chi'){
+    const other=t===Math.min(...types)?t+3:t===Math.max(...types)?t-3:null
+    if(other!=null && Math.floor(t/9)===Math.floor(other/9))result.push(other)
+  }
+  return result
+}
+
+// 三麻好友规则：拔北从活牌尾补牌，不翻杠宝、不抢北，立直后仅可拔刚摸到的北。
+function northTile(g,p){
+  if(g.mode!==3 || !g.settings.nuki || g.phase!=='play' || g.turn!==p.seat || p.drawnId==null || !g.wall.length)return
+  return p.hand.find(t=>t.t===30 && (!p.riichi || p.drawnId===t.id))
+}
+function takeNorth(g,p,tile){
+  p.north=(p.north||0)+1
+  p.hand.splice(p.hand.indexOf(tile),1)
+  Replay.event(g,'north',p,tile)
+  const draw=g.wall.pop()
+  p.hand.push(draw)
+  p.drawnId=draw.id
+  Replay.event(g,'replacement',p,draw)
+  p.rinshan=false
+  if(!p.riichi)p.tempFuriten=false
+  g.players.forEach(q=>{q.ippatsu=false})
+  log(g,{type:'north',seat:p.seat})
+}
 function executeCall(g, pc) {
   const w = g.callWindow
   const p = g.players.find(x => x.seat === pc.seat)
@@ -575,6 +629,7 @@ function executeCall(g, pc) {
     if (got.length !== 3) { advanceTurn(g); return }
     p.melds.push({ type: 'kan', tiles: [tile].concat(got), from: w.discard.seat })
   }
+  if(g.settings.kuikae)p.forbidden=forbidden(pc.type,tile.t,M.typesOf(p.melds[p.melds.length-1].tiles))
   if (p.isBot && pc.type !== 'kan') p.botAvoid = pc.avoid
   // 牌河保留出牌记录，用标记避免在可见张数里重复计算被鸣走的牌。
   const source = g.players[w.discard.seat].discards.find(d => d.id === tile.id)
@@ -582,6 +637,7 @@ function executeCall(g, pc) {
   g.players.forEach(q => { q.ippatsu = false })
   p.drawnId = null
   g.lastDiscard = null
+  Replay.event(g,pc.type,p,tile,p.melds[p.melds.length-1].tiles)
   log(g, { type: 'call', seat: p.seat, kind: pc.type, from: w.discard.seat, tile: tile.t })
   g.callWindow = null
   if (pc.type === 'kan') {
@@ -590,6 +646,12 @@ function executeCall(g, pc) {
     g.phase = 'play'
     g.turn = p.seat
   }
+}
+
+function arrangedHand(p,ids){
+  if(!Array.isArray(ids) || ids.length!==p.hand.length || new Set(ids).size!==ids.length)return null
+  const hand=new Map(p.hand.map(t=>[t.id,t]))
+  return ids.every(id=>hand.has(id)) ? ids.map(id=>hand.get(id)) : null
 }
 
 // 打牌裁决（玩家手动与超时托管共用）。成功返回 null，失败返回错误信息。
@@ -609,13 +671,15 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
     const i = me.hand.findIndex(x => x.id === tileId)
     if (i < 0) return '这张牌不在手中'
     if (me.riichi && me.drawnId != null && me.drawnId !== tileId) return '立直后只能打出摸到的牌'
+    if(me.forbidden?.includes(me.hand[i].t))return '禁止食替，请打出其他牌'
     tile = me.hand.splice(i, 1)[0]
+    me.forbidden=[]
   }
 
   if (wantRiichi && g.mode !== 2) {
     if (g.wall.length<4) return '剩余不足四张，不能立直'
     if (me.melds.some(m => m.type !== 'ankan') || me.riichi || me.score < 1000) return '当前不能立直'
-    if (!M.isTenpai(me.hand, me.melds)) return '打出后未听牌，不能立直'
+    if (!M.isTenpai(me.hand, me.melds,g.mode)) return '打出后未听牌，不能立直'
     me.riichi = true
     me.doubleRiichi = firstTurn(g, me)
     me.ippatsu = true
@@ -631,16 +695,17 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   me.rinshan = false
   if (!me.riichi) {
     me.ippatsu = false
-    const waits = M.waitsOf(M.typesOf(me.hand), me.melds.length)
+    const waits = M.legalWaits(me.hand,me.melds,g.mode)
     me.furiten = me.discards.some(d => waits.indexOf(d.t) >= 0)
   } else {
-    const waits = M.waitsOf(M.typesOf(me.hand), me.melds.length)
+    const waits = M.legalWaits(me.hand,me.melds,g.mode)
     if (me.discards.some(d => waits.indexOf(d.t) >= 0)) me.furiten = true
   }
   g.players.forEach(p=>{p.noWin=''})
   g.recentSeat = me.seat
   g.lastDiscard = { seat: me.seat, tile }
   g.discardCount += 1
+  Replay.event(g,wantRiichi?'riichi':'discard',me,tile)
   log(g, { type: 'discard', seat: me.seat, tile: tile.t, riichi: !!tile.riichi })
 
   g.phase = 'call'
@@ -654,7 +719,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
 function chooseAutoDiscard(g, p) {
   if (g.mode === 2) return p.queue.length ? p.queue[0].id : null
   if (p.drawnId != null && p.hand.some(t => t.id === p.drawnId)) return p.drawnId
-  return p.hand.length ? p.hand[p.hand.length - 1].id : null
+  return p.hand.slice().reverse().find(t=>!p.forbidden?.includes(t.t))?.id ?? null
 }
 
 function botStrategy(g, p) {
@@ -662,9 +727,10 @@ function botStrategy(g, p) {
   const opponents = []
   for (const q of g.players) {
     if (q!==p) {
-      opponents.push({riichi:q.riichi, river:q.discards.map(x=>x.t)})
+      opponents.push({score:q.score,open:q.melds.length,riichi:q.riichi, river:q.discards.map(x=>x.t)})
       if (g.settings.washizu) visible.push(...q.hand.filter(t=>!t.hidden))
     }
+    if(q.north)visible.push(...Array(q.north).fill({t:30}))
     if (g.mode!==2 || q!==p) visible.push(...q.discards.filter(t=>!t.called))
     for (const m of q.melds) visible.push(...m.tiles)
   }
@@ -672,6 +738,7 @@ function botStrategy(g, p) {
   return require('./bot').strategy(p,{
     mode:g.mode, bakaze:g.round.bakaze, jikaze:jikazeOf(g,p.seat), minHan:g.minHan,
     fantaan:g.settings.fantaan, indicators:g.doraIndicators, wallCount:g.wall.length,
+    late:g.round.kyoku>=(g.mode===3?3:4)*(g.settings.rounds==='south'?2:1)-1,
     visible:visible.map(x=>x.t), opponents
   })
 }
@@ -679,13 +746,39 @@ function botStrategy(g, p) {
 function hostTimeoutMs(g) {
   if (g.phase === 'play' && g.players[g.turn]?.isBot) return 500
   const sec = Number(g.settings.thinkTime)
-  return [0, 3, 5, 10, 60, 300].includes(sec) ? sec * 1000 : 5000
+  return [0, 3, 5, 10, 20, 30, 40, 60, 300].includes(sec) ? sec * 1000 : 5000
+}
+
+const delegated=p=>!!(p && (p.away || p.delegate))
+function unanswered(w,seat){
+  return w.eligible[seat] && !w.passed.includes(seat) && !w.pendingRons.includes(seat) && w.pendingCall?.seat!==seat
+}
+function responseMs(g,seat){
+  if(g.settings.thinkTime===0)return 0
+  const ron=g.callWindow.eligible[seat].ron
+  const value=ron?g.settings.ronTime:g.settings.callTime
+  return (ron?[5,10,15,20]:[3,5,10]).includes(value)?value*1000:(ron?10000:5000)
+}
+function responseDue(g,seat){
+  const w=g.callWindow
+  return w.startedAt==null ? g.autoDeadline : w.startedAt+responseMs(g,seat)
+}
+function armCalls(g,now){
+  const w=g.callWindow
+  if(w.startedAt==null)w.startedAt=now
+  const waiting=g.players.filter(p=>unanswered(w,p.seat))
+  g.autoDeadline=waiting.length?Math.min(...waiting.map(p=>responseDue(g,p.seat))):now
+}
+function effectiveDue(g) {
+  if(g.phase==='play' && delegated(g.players[g.turn]))return Math.min(g.autoDeadline,(g.armedAt||0)+500)
+  if(g.phase==='call' && g.players.some(p=>delegated(p) && unanswered(g.callWindow,p.seat)))return 1
+  return g.autoDeadline
 }
 
 function autoSig(g) {
   const w = g.callWindow
   return [
-    g.phase, g.turn, g.discardCount, g.kanCount || 0,
+    g.phase, g.turn, g.discardCount, g.kanCount || 0, g.players[g.turn]?.north||0,
     g.lastDiscard && g.lastDiscard.tile ? g.lastDiscard.tile.id : '',
     w ? [
       w.discard.seat, w.discard.tile.id
@@ -703,16 +796,17 @@ function maybeAutoAct(g) {
   const now = Date.now()
   if (g.autoSig !== sig || !g.autoDeadline) {
     g.autoSig = sig
-    g.autoDeadline = now + hostTimeoutMs(g)
+    g.armedAt=now
+    if(g.phase==='call')armCalls(g,now)
+    else g.autoDeadline = now + hostTimeoutMs(g)
     return true // 首次设置截止时间也需要持久化
   }
-  if (!g.autoDeadline || now < g.autoDeadline) return false
+  if (!g.autoDeadline || now < effectiveDue(g)) return false
 
   // 截止：清空签名，动作后状态变化会重新计时
-  g.autoSig = ''
-  g.autoDeadline = 0
-
   if (g.phase === 'play') {
+    g.autoSig=''
+    g.autoDeadline=0
     const p = g.players.find(q => q.seat === g.turn)
     if (!p) return false
     p.hosting = !p.isBot
@@ -720,6 +814,12 @@ function maybeAutoAct(g) {
     if (win) {
       log(g, { type: 'tsumo', seat: p.seat, han: win.han, auto: true })
       settle(g, 'tsumo', [{ player: p, score: win }], {})
+      return true
+    }
+    const north=northTile(g,p)
+    if(p.isBot && north && p.hand.filter(t=>t.t===30).length===1 &&
+      !M.isTenpai(p.hand.filter(t=>t.id!==p.drawnId),p.melds,3)){
+      takeNorth(g,p,north)
       return true
     }
     const bot = p.isBot ? botStrategy(g,p) : null
@@ -747,6 +847,7 @@ function maybeAutoAct(g) {
         (w.pendingCall && w.pendingCall.seat === seat)
       if (decided) return
       const p = g.players.find(q => q.seat === seat)
+      if (!delegated(p) && now<responseDue(g,seat)) return
       if (p) p.hosting = true
       // 稳守托管：能荣和则和，其余鸣牌（吃/碰/杠）一律跳过，避免冒进
       if (opts.ron) {
@@ -756,6 +857,7 @@ function maybeAutoAct(g) {
       }
     })
     resolveWindow(g)
+    if(g.callWindow===w)armCalls(g,now)
     return true
   }
   return false
@@ -777,11 +879,13 @@ function publicView(g, openid) {
     doraIndicators: g.doraIndicators,
     minHan: g.minHan,
     moveVersion: moveVersion(g),
-    settings: { washizu: !!g.settings.washizu, fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime, buildTime:g.settings.buildTime },
+    settings: { nuki:!!g.settings.nuki,chi3:g.settings.chi3!==false,kuikae:!!g.settings.kuikae,washizu: !!g.settings.washizu, fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime,callTime:g.settings.callTime||5,ronTime:g.settings.ronTime||10, buildTime:g.settings.buildTime },
     lastDiscard: g.lastDiscard ? { seat: g.lastDiscard.seat, tile: {t:g.lastDiscard.tile.t,red:!!g.lastDiscard.tile.red} } : null,
     meSeat: me ? me.seat : null,
     buildDeadline: g.buildDeadline || 0,
-    autoDeadline: g.autoSig === autoSig(g) ? g.autoDeadline || 0 : 0,
+    autoDeadline: g.autoSig === autoSig(g) ? (g.phase==='call' && me && unanswered(g.callWindow,me.seat) ?
+      responseDue(g,me.seat) : g.phase==='play'?effectiveDue(g):g.autoDeadline) || 0 : 0,
+    syncDeadline:g.phase==='build'?g.buildDeadline:effectiveDue(g)||0,
     version: g.version || 0,
     updatedAt: g.updatedAt || 0,
     discardCount: g.discardCount,
@@ -802,11 +906,17 @@ function publicView(g, openid) {
       buildDone: p.buildDone,
       isBot: !!p.isBot,
       ...(p.isBot ? { difficulty: p.difficulty || 'normal' } : {}),
-      hosting: !!p.hosting,
-      furiten: p.furiten || p.tempFuriten
+      north:p.north||0,
+      hosting: !!p.hosting || delegated(p),
+      delegated: delegated(p),
+      ...(p===me ? {furiten:!!(p.furiten || p.tempFuriten)} : {})
     }))
   }
   if (me) {
+    if(g.phase==='end' && g.record && !g.aborted){
+      view.recordNo=g.recordNo
+      view.replay=Replay.view(g,me.seat)
+    }
     const mine = view.players.find(p => p.seat === me.seat)
     mine.hand = me.hand.map(t => ({ id: t.id, t: t.t, red: !!t.red }))
     if (g.settings.washizu) {
@@ -827,9 +937,12 @@ function publicView(g, openid) {
     mine.melds = me.melds.map(m => ({ type: m.type, tiles: m.tiles.map(t => ({ t: t.t, red: !!t.red })), from: m.from }))
     mine.jikaze = jikazeOf(g, me.seat)
     const myTurn = g.phase === 'play' && g.turn === me.seat
+    mine.canNorth=!!northTile(g,me)
+    mine.forbidden=me.forbidden||[]
     mine.canAbortNine = canAbortNine(g,me)
     mine.canRiichi = g.mode !== 2 && g.wall.length>=4 && myTurn && me.melds.every(m => m.type === 'ankan') && !me.riichi && me.score >= 1000 &&
-      me.hand.some(tile => M.isTenpai(me.hand.filter(x => x.id !== tile.id), me.melds))
+      me.hand.some(tile => M.isTenpai(me.hand.filter(x => x.id !== tile.id), me.melds,g.mode))
+    mine.temporaryFuriten=!!me.tempFuriten
     mine.furitenReason=furitenReason(me)
     mine.noWin=me.noWin || ''
     mine.tsumo = myTurn ? tsumoCheck(g, me, mine) : null
@@ -888,8 +1001,13 @@ async function writeViews(g) {
 async function saveGame(g, human = true, orderOnly = false, leavingResult = false) {
   // 动作落库时同时启动计时，避免下一次轮询仅为计时而改变版本。
   if (g.status === 'playing' && g.phase !== 'build' && g.autoSig !== autoSig(g)) maybeAutoAct(g)
+  if(g.phase==='call' && g.callWindow) armCalls(g,Date.now())
   const hasVersion = Number.isInteger(g.version)
   const version = g.version || 0
+  // 同一张弃牌的多位应答者共享窗口，版本范围不能跨到下一次鸣牌。
+  if(g.phase==='call' && g.callWindow && g.callWindow.openVersion==null)
+    g.callWindow.openVersion=version+1
+  if(g.phase==='build' && g.buildVersion==null)g.buildVersion=version+1
   g.moveVersion = orderOnly ? moveVersion(g) : version + 1
   g.version = version + 1
   g.lastHumanAt = human ? Date.now() : (g.lastHumanAt || g.updatedAt || g.createdAt)
@@ -952,17 +1070,21 @@ function advanceExpired(g) {
     }
     return maybeAutoAct(g)
   }
-  if (Date.now() < g.buildDeadline) return false
+  const expired=Date.now()>=g.buildDeadline
+  let changed=false
   for (const p of g.players) {
-    if (p.buildDone) continue
+    if (p.buildDone || (!expired && !delegated(p))) continue
+    changed=true
     if (!buildAutomatically(g, p)) {
       settle(g, 'ryuukyoku', [])
       return true
     }
   }
+  if(!g.players.every(p=>p.buildDone))return changed
   g.phase = 'play'
   g.turn = g.dealer
   g.players.forEach(p => { p.riichi = true })
+  Replay.start(g)
   log(g, { type: 'buildDone', auto: true })
   return true
 }
@@ -1014,7 +1136,7 @@ async function main(event, retries = 3) {
         { thinkTime: Number(inputSettings.thinkTime) >= 0 ? Number(inputSettings.thinkTime) : 5 }
       )
       settings.washizu = mode === 4 && inputSettings.washizu === true
-      const players = room.players.map((p, i) => newPlayer(p, i, settings.initialPoints))
+      const players = room.players.map((p, i) => ({...newPlayer(p,i,settings.initialPoints),away:(room.quitSeats||[]).includes(i)}))
       if (players.length !== seatCount(mode)) return fail('人数与模式不符')
 
       // 同一房间只建一份牌局：固定 _id，重复创建时返回已有牌局
@@ -1078,7 +1200,11 @@ async function main(event, retries = 3) {
     // 理牌也要同步，但其他座位的理牌不会让原本有效的出牌和鸣牌失效。
     const sameResult=action==='next' && g.phase==='end' && Number.isInteger(event.expectedVersion) &&
       event.expectedVersion>=g.nextVersion && event.expectedVersion<=g.version
-    if (!sameResult && action !== 'get' && event.expectedVersion != null &&
+    const sharedBase=g.phase==='call' && (action==='call'||action==='pass') ? g.callWindow?.openVersion :
+      g.phase==='build' && action==='build' ? g.buildVersion : null
+    const sameWindow=Number.isInteger(sharedBase) && Number.isInteger(event.expectedVersion) &&
+      event.expectedVersion>=sharedBase && event.expectedVersion<=g.version
+    if (!sameWindow && !sameResult && action !== 'get' && event.expectedVersion != null &&
         (!Number.isInteger(event.expectedVersion) || event.expectedVersion < moveVersion(g) ||
          event.expectedVersion > (g.version || 0))) {
       return fail('牌局已更新，请刷新后重试')
@@ -1086,25 +1212,46 @@ async function main(event, retries = 3) {
 
     // 服务端在受理动作前判定截止时间，晚到的点击不会作用到下一轮。
     const armed = g.autoSig === autoSig(g) && g.autoDeadline
-    if ((action === 'get' || g.phase === 'build' || armed) && advanceExpired(g)) {
+    if ((action!=='delegate' || !me.delegate) && (action === 'get' || g.phase === 'build' || armed) && advanceExpired(g)) {
       try { await saveGame(g, false) } catch (err) {
         if (err.message !== '牌局已更新，请刷新后重试') throw err
+        if(sameWindow && retries>0)return main(event,retries-1)
         return ok(publicView(await findGame(g.roomId), OPENID))
       }
+      // 其他座位先到期时，本人的有效应答仍须处理。
+      if(sameWindow && ((action==='build' && g.phase==='build' && !me.buildDone) ||
+        (g.phase==='call' && g.callWindow.openVersion===sharedBase && unanswered(g.callWindow,me.seat))))
+        return main(event,retries)
       return ok(publicView(g, OPENID))
     }
-    if (action === 'get') return ok(publicView(g, OPENID))
+    if (action === 'get') {
+      if(Number.isInteger(event.knownVersion) && g.version===event.knownVersion && g.status==='playing')
+        return ok({roomId:g.roomId,version:g.version,unchanged:true})
+      return ok(publicView(g, OPENID))
+    }
     if (g.status === 'end') return fail('对局已结束')
+    if(me.away)return fail('请先重新进入房间')
+    if(action==='delegate'){
+      if(typeof event.enabled!=='boolean' || g.phase==='end')return fail('当前不能切换托管')
+      me.delegate=event.enabled
+      me.hosting=event.enabled
+      const phase=g.phase
+      if(g.phase==='build' && me.delegate && !me.buildDone)advanceExpired(g)
+      await saveGame(g,true,g.phase===phase)
+      return ok(publicView(g,OPENID))
+    }
+    if(me.delegate && !['next','message'].includes(action))return fail('请先取消托管')
     if (action === 'reorder') {
       if (!g.settings.washizu || !['play','call'].includes(g.phase)) return fail('当前不能理牌')
       if (!Number.isInteger(event.expectedVersion) || event.expectedVersion < (me.orderVersion || 0))
         return fail('手牌已更新，请重试')
       const ids = event.ids
-      const hand = new Map(me.hand.map(t=>[t.id,t]))
-      if (!Array.isArray(ids) || ids.length !== hand.size || new Set(ids).size !== hand.size ||
-          !ids.every(id=>hand.has(id))) return fail('手牌顺序无效')
+      const ordered=arrangedHand(me,ids)
+      if(!ordered)return fail('手牌顺序无效')
       if (ids.every((id,i)=>id===me.hand[i].id)) return ok(publicView(g, OPENID))
-      me.hand = ids.map(id=>hand.get(id))
+      me.hand=ordered
+      // 同一出牌间隔内只保留每家最后的排列，拖动次数不影响牌谱大小。
+      Replay.order(g,me)
       me.orderVersion = g.version + 1
       await saveGame(g,true,true)
       return ok(publicView(g, OPENID))
@@ -1127,6 +1274,7 @@ async function main(event, retries = 3) {
         g.turn = g.dealer
         me.riichi = true
         g.players.forEach(p => { p.riichi = true })
+        Replay.start(g)
         log(g, { type: 'buildDone' })
       }
       await saveGame(g,event.assisted!==true)
@@ -1137,6 +1285,15 @@ async function main(event, retries = 3) {
     if (action === 'discard') {
       const tileId = Number(event.tileId)
       const wantRiichi = !!event.riichi && g.mode !== 2
+      // 拖动后立即出牌，两次请求可能乱序。把最终排列与出牌一次性落库。
+      if(g.settings.washizu && event.handOrder!=null){
+        const ordered=arrangedHand(me,event.handOrder)
+        if(!ordered)return fail('手牌顺序无效')
+        if(ordered.some((tile,i)=>tile!==me.hand[i])){
+          me.hand=ordered
+          Replay.order(g,me)
+        }
+      }
       const err = applyDiscard(g, me.seat, tileId, wantRiichi)
       if (err) return fail(err)
       me.hosting = false
@@ -1147,6 +1304,15 @@ async function main(event, retries = 3) {
     if (action==='kyuushu') {
       if (!canAbortNine(g,me)) return fail('仅首巡未鸣牌且有九种以上幺九牌时可流局')
       settle(g,'ryuukyoku',[],{reason:'九种九牌'})
+      await saveGame(g)
+      return ok(publicView(g,OPENID))
+    }
+
+    if(action==='north'){
+      const tile=northTile(g,me)
+      if(!tile)return fail('当前不能拔北')
+      takeNorth(g,me,tile)
+      me.hosting=false
       await saveGame(g)
       return ok(publicView(g,OPENID))
     }
@@ -1217,7 +1383,7 @@ async function main(event, retries = 3) {
         if (displaced && w.pendingCall !== displaced) w.passed.push(displaced.seat)
       }
       resolveWindow(g)
-      await saveGame(g,event.assisted!==true)
+      await saveGame(g,event.assisted!==true,g.callWindow===w)
       return ok(publicView(g, OPENID))
     }
 

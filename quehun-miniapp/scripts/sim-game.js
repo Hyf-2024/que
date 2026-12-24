@@ -25,7 +25,7 @@ async function playGame(mode) {
   const roomId = 'sim' + Math.floor(Math.random() * 1e9)
   const n = mode === 2 ? 2 : mode === 3 ? 3 : 4
   const players = Array.from({ length: n }, (_, i) => ({ openid: 'u' + i, nickname: '玩家' + i }))
-  mock.seedRoom(roomId, mode, players, {washizu})
+  mock.seedRoom(roomId, mode, players, {...require('../miniprogram/utils/settings').defaultsFor(mode),washizu,nuki:mode===3})
   let r = await callAs('u0', {
     action: 'init', roomId, mode, players, minHan: 0, settings: { redFives: true }
   })
@@ -54,6 +54,7 @@ async function playGame(mode) {
 
   while (g.status === 'playing' && steps++ < maxSteps) {
     if (g.phase === 'end') {
+      if(!g.replay || g.replay.filter(e=>['discard','riichi'].includes(e.kind)).length!==g.discardCount)throw new Error('牌谱弃牌数不一致')
       for (let seat = 0; seat < n; seat++) g = await act(seat, { action: 'next' })
       if (g.status === 'playing' && g.phase === 'end') throw new Error('全员确认后仍在结算')
       continue
@@ -123,8 +124,9 @@ async function playGame(mode) {
           acted = true
           break
         }
+        if(mine.canNorth){g=await act(seat,{action:'north'});acted=true;break}
         const tile = g.mode === 2 ? pick(mine.queue) :
-          mine.riichi && mine.drawnId != null ? mine.hand.find(t => t.id === mine.drawnId) : pick(mine.hand)
+          mine.riichi && mine.drawnId != null ? mine.hand.find(t => t.id === mine.drawnId) : pick(mine.hand.filter(x=>!mine.forbidden?.includes(x.t)))
         const canRiichi = g.mode !== 2 && mine.canRiichi &&
           MJ.isTenpai(mine.hand.filter(x => x.id !== tile.id), mine.melds) && Math.random() < 0.7
         g = await act(seat, { action: 'discard', tileId: tile.id, riichi: !!canRiichi })
