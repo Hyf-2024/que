@@ -54,12 +54,20 @@ async function playGame(mode) {
 
   while (g.status === 'playing' && steps++ < maxSteps) {
     if (g.phase === 'end') {
+      if(g.result.hands?.length!==n || g.result.hands.some(p=>p.hand.some(t=>t.id!=null)))throw new Error('结算手牌错误')
       if(!g.replay || g.replay.filter(e=>['discard','riichi'].includes(e.kind)).length!==g.discardCount)throw new Error('牌谱弃牌数不一致')
       for (let seat = 0; seat < n; seat++) g = await act(seat, { action: 'next' })
       if (g.status === 'playing' && g.phase === 'end') throw new Error('全员确认后仍在结算')
       continue
     }
 
+    // 仅加速模拟中的固定弃牌展示，不改变玩家决策和实际计时。
+    const current=docs.get('g_'+roomId)
+    if(current.callWindow?.showUntil){
+      current.callWindow.showUntil=Date.now()-1
+      g=await view(0)
+      if(g.phase==='end')continue
+    }
     let acted = false
     for (let seat = 0; seat < n && !acted; seat++) {
       g = await view(seat)
@@ -135,7 +143,7 @@ async function playGame(mode) {
       }
     }
 
-    if (!acted) {
+    if (!acted && g.phase!=='end') {
       throw new Error('无人可行动 phase=' + g.phase + ' turn=' + g.turn + ' wall=' + g.wallCount)
     }
   }

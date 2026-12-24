@@ -259,11 +259,15 @@ function settle(g, type, winners, ctx) {
       han: sc.han, fu: sc.fu, label: sc.label, yaku: sc.yaku, yakuman: sc.yakuman, deltas, dealer
     }
   }
-  // 只在结算后展示赢家的牌面。牌池、待打区和实体编号不进入结算。
+  // 仅正常结算展示最终手牌。十七步的牌池、待打区及内部编号始终不公开。
+  const face=t=>({t:t.t,red:!!t.red})
+  result.hands=g.players.map(p=>({
+    seat:p.seat,hand:p.hand.map(face).sort((a,b)=>a.t-b.t),
+    melds:p.melds.map(m=>m.tiles.map(face)),north:p.north||0
+  }))
   if (winners.length) {
     const p = winners[0].player
     const win = type === 'tsumo' ? p.hand.find(t => t.id === p.drawnId) : g.callWindow.discard.tile
-    const face = t => ({ t: t.t, red: !!t.red })
     result.reveal = {
       hand: p.hand.filter(t => t !== win).map(face),
       melds: p.melds.map(m => m.tiles.map(face)),
@@ -280,6 +284,7 @@ function settle(g, type, winners, ctx) {
   // 展示信息已在 result / previous 中，避免重复传输和牌图。
   const summary = Object.assign({}, result)
   delete summary.reveal
+  delete summary.hands
   log(g, { type: 'result', result: summary })
 }
 
@@ -454,6 +459,9 @@ function resolveWindow(g) {
       w.pendingCall = option
     } else w.passed.push(p.seat)
   }
+  // 每张弃牌先经过同一段展示时间。即便无人可鸣、全是人机或有人秒过，也不能提前亮结果。
+  if (w.showUntil && Date.now()<w.showUntil) return
+  w.showUntil=0
   const undecided = Object.keys(w.eligible).map(Number).filter(s => !decided(s))
   const hasHigher = (minPri, exceptSeat) => undecided.some(s => s !== exceptSeat && Object.keys(w.eligible[s]).some(k => priority(k) > minPri))
 
@@ -710,7 +718,8 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
 
   g.phase = 'call'
   const abortReason=abortAfterDiscard(g)
-  g.callWindow = { discard: g.lastDiscard, abortReason, eligible: callOptions(g, g.lastDiscard, abortReason), passed: [], pendingRons: [], pendingCall: null }
+  g.callWindow = { discard: g.lastDiscard, abortReason,
+    showUntil:g.settings.uniformTurns && g.settings.thinkTime>0 ? Date.now()+900 : 0, eligible: callOptions(g, g.lastDiscard, abortReason), passed: [], pendingRons: [], pendingCall: null }
   resolveWindow(g)
   return null
 }
@@ -753,11 +762,9 @@ const delegated=p=>!!(p && (p.away || p.delegate))
 function unanswered(w,seat){
   return w.eligible[seat] && !w.passed.includes(seat) && !w.pendingRons.includes(seat) && w.pendingCall?.seat!==seat
 }
-function responseMs(g,seat){
-  if(g.settings.thinkTime===0)return 0
-  const ron=g.callWindow.eligible[seat].ron
-  const value=ron?g.settings.ronTime:g.settings.callTime
-  return (ron?[5,10,15,20]:[3,5,10]).includes(value)?value*1000:(ron?10000:5000)
+function responseMs(g){
+  const sec=Number(g.settings.thinkTime)
+  return [0,3,5,10,20,30,40,60,300].includes(sec)?sec*1000:20000
 }
 function responseDue(g,seat){
   const w=g.callWindow
@@ -767,10 +774,11 @@ function armCalls(g,now){
   const w=g.callWindow
   if(w.startedAt==null)w.startedAt=now
   const waiting=g.players.filter(p=>unanswered(w,p.seat))
-  g.autoDeadline=waiting.length?Math.min(...waiting.map(p=>responseDue(g,p.seat))):now
+  g.autoDeadline=waiting.length?responseDue(g,waiting[0].seat):Math.max(now,w.showUntil||0)
 }
 function effectiveDue(g) {
   if(g.phase==='play' && delegated(g.players[g.turn]))return Math.min(g.autoDeadline,(g.armedAt||0)+500)
+  if(g.phase==='call' && g.callWindow.showUntil)return g.callWindow.showUntil
   if(g.phase==='call' && g.players.some(p=>delegated(p) && unanswered(g.callWindow,p.seat)))return 1
   return g.autoDeadline
 }
@@ -840,6 +848,7 @@ function maybeAutoAct(g) {
 
   if (g.phase === 'call' && g.callWindow) {
     const w = g.callWindow
+    w.showUntil=0
     Object.keys(w.eligible).map(Number).forEach(seat => {
       const opts = w.eligible[seat]
       const decided = w.passed.indexOf(seat) >= 0 ||
@@ -879,7 +888,7 @@ function publicView(g, openid) {
     doraIndicators: g.doraIndicators,
     minHan: g.minHan,
     moveVersion: moveVersion(g),
-    settings: { nuki:!!g.settings.nuki,chi3:g.settings.chi3!==false,kuikae:!!g.settings.kuikae,washizu: !!g.settings.washizu, fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime,callTime:g.settings.callTime||5,ronTime:g.settings.ronTime||10, buildTime:g.settings.buildTime },
+    settings: { nuki:!!g.settings.nuki,chi3:g.settings.chi3!==false,kuikae:!!g.settings.kuikae,washizu: !!g.settings.washizu, fantaan: g.settings.fantaan, redFives: g.settings.redFives, rounds: g.settings.rounds, initialPoints: g.settings.initialPoints, thinkTime: g.settings.thinkTime,callTime:g.settings.thinkTime,ronTime:g.settings.thinkTime, buildTime:g.settings.buildTime },
     lastDiscard: g.lastDiscard ? { seat: g.lastDiscard.seat, tile: {t:g.lastDiscard.tile.t,red:!!g.lastDiscard.tile.red} } : null,
     meSeat: me ? me.seat : null,
     buildDeadline: g.buildDeadline || 0,
@@ -894,7 +903,7 @@ function publicView(g, openid) {
     nextDeadline:g.nextDeadline || 0,
     nextReady:g.nextReady || [],
     recentSeat: g.discardCount ? g.recentSeat : null,
-    log: g.log.slice(-12),
+    log: g.log.filter(e=>!['pass','ronPending'].includes(e.type)).slice(-12),
     players: g.players.map(p => ({
       seat: p.seat,
       nickname: p.nickname,
@@ -955,9 +964,11 @@ function publicView(g, openid) {
       const decided = w.passed.indexOf(me.seat) >= 0 || w.pendingRons.indexOf(me.seat) >= 0 || (w.pendingCall && w.pendingCall.seat === me.seat)
       mine.options = decided ? null : (w.eligible[me.seat] || null)
       mine.passed = w.passed.indexOf(me.seat) >= 0
-      // 需要表态的座位（供 UI 显示“等待其他玩家”）
-      view.callWaiting = g.players.filter(p => p.seat !== w.discard.seat && w.eligible[p.seat] &&
-        w.passed.indexOf(p.seat) < 0 && w.pendingRons.indexOf(p.seat) < 0 && !(w.pendingCall && w.pendingCall.seat === p.seat)).map(p => p.seat)
+      // 仅可操作的本人知道可以做什么。其他人始终看到下家等出牌的普通提示。
+      view.turn=w.kanMove?w.discard.seat:(w.discard.seat+1)%g.players.length
+      view.autoDeadline=responseDue(g,me.seat)
+      view.callWaiting=mine.options?[me.seat]:[]
+      if(w.showUntil && Date.now()<w.showUntil)view.syncDeadline=w.showUntil
       view.callDiscard = {seat:w.discard.seat,tile:{t:w.discard.tile.t,red:!!w.discard.tile.red}}
       view.chankan = !!w.chankan
     } else {
@@ -1211,9 +1222,11 @@ async function main(event, retries = 3) {
     }
 
     // 服务端在受理动作前判定截止时间，晚到的点击不会作用到下一轮。
+    const beforeWindow=g.phase==='call' ? g.callWindow : null
     const armed = g.autoSig === autoSig(g) && g.autoDeadline
     if ((action!=='delegate' || !me.delegate) && (action === 'get' || g.phase === 'build' || armed) && advanceExpired(g)) {
-      try { await saveGame(g, false) } catch (err) {
+      // 统一展示时间到达时，如果仍在同一响应窗口，保留玩家正在点选的操作。
+      try { await saveGame(g, false, !!beforeWindow && beforeWindow===g.callWindow) } catch (err) {
         if (err.message !== '牌局已更新，请刷新后重试') throw err
         if(sameWindow && retries>0)return main(event,retries-1)
         return ok(publicView(await findGame(g.roomId), OPENID))
@@ -1350,7 +1363,7 @@ async function main(event, retries = 3) {
         w.passed.push(me.seat)
         me.hosting = false
         if (myOpts.ron) me.tempFuriten = true
-        log(g, { type: 'pass', seat: me.seat })
+        // 跳过不写入公开日志。
       } else {
         const type = event.type
         if (!['ron', 'chi', 'pon', 'kan'].includes(type) || !myOpts[type]) return fail('不能执行该操作')
@@ -1362,7 +1375,7 @@ async function main(event, retries = 3) {
         if (type !== 'ron' && myOpts.ron) me.tempFuriten = true
         if (type === 'ron') {
           w.pendingRons.push(me.seat)
-          log(g, { type: 'ronPending', seat: me.seat })
+          // 待决的荣和意向只保存在本次响应窗口。
         } else if (type === 'chi') {
           const ids = (event.ids || []).map(Number)
           const pair = me.hand.filter(x => ids.indexOf(x.id) >= 0)

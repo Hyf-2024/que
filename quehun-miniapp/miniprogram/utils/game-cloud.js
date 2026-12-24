@@ -221,7 +221,12 @@ const Controls = require('./controls')
 function dispatch(name,data) {
   const start=Date.now()
   const trace=['ready','start','init','discard','build','get'].includes(data.action)
-  return wx.cloud.callFunction({name,data:Object.assign({},data,{trace})}).then(res=>{
+  // 微信在切网时可能既不成功也不失败。超时只读回状态，不重发写操作。
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(new Error('连接超时，请在牌桌内重连')),data.action==='get'?6500:12000)
+    Promise.resolve().then(()=>wx.cloud.callFunction({name,data:Object.assign({},data,{trace})}))
+      .then(resolve,reject).finally(()=>clearTimeout(timer))
+  }).then(res=>{
     if(trace) Controls.record(data.action,start,res.result && res.result.timing)
     return res
   })
@@ -245,7 +250,7 @@ function callRoom(data, silent) {
         reject(new Error(msg))
       }
     }).catch(err => {
-      if (canFallback(err)) {
+      if (canFallback(err) && !data.roomId && !data.roomNo && !state.openid) {
         state.localMode = true
         localCall(data).then(resolve, reject)
         return

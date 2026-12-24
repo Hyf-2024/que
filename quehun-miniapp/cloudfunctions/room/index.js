@@ -44,8 +44,7 @@ const DEFAULT_SETTINGS = {
   fantaan: true,
   redFives: true,
   thinkTime: 20,
-  callTime: 5,
-  ronTime: 10,
+  uniformTurns: true,
   kuikae: true,
   nuki: false,
   chi3: false,
@@ -73,8 +72,8 @@ function sanitizeSettings(input, mode) {
   if (typeof input.fantaan === 'boolean') s.fantaan = input.fantaan
   if (typeof input.redFives === 'boolean') s.redFives = input.redFives
   if (TIMES.indexOf(Number(input.thinkTime)) >= 0) s.thinkTime = Number(input.thinkTime)
-  if([3,5,10].includes(input.callTime))s.callTime=input.callTime
-  if([5,10,15,20].includes(input.ronTime))s.ronTime=input.ronTime
+  // 吃碰杠与荣和共用出牌时限，不接受旧客户端传来的独立设置。
+  s.callTime=s.ronTime=s.thinkTime
   if(mode!==2)for(const key of ['kuikae','tenpaiRepeat','abortive',...(mode===3?['nuki','chi3']:[])])
     if(typeof input[key]==='boolean')s[key]=input[key]
   const hanList = mode === 2 ? MIN_HAN_2P : MIN_HAN

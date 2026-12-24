@@ -1,6 +1,6 @@
 // 短音直接合成，首次触摸后启用。设备不支持时保留视觉反馈。
 const key = 'que_table_v1'
-const prefs = { voice:true, sound: true, buzz: true, motion: true, sort: true, theme: 0 }
+const prefs = { speaker:'soft', voice:true, sound: true, buzz: true, motion: true, sort: true, theme: 0 }
 try { Object.assign(prefs, wx.getStorageSync(key) || {}) } catch (_) {}
 let audio = null
 const sounds = {}
@@ -51,7 +51,22 @@ function cue(name, buzz = false) {
   } catch (_) {}
 }
 // 报牌按云端已确认的动作顺序播放，快速连续鸣牌只保留最近几条。
-const words={chi:34,pon:35,kan:36,riichi:37,ron:38,tsumo:39}
+const voices={soft:'温柔女声',deep:'沉稳男声',classic:'原版报牌'}
+if(!Object.hasOwnProperty.call(voices,prefs.speaker))prefs.speaker='soft'
+function chooseVoice(id){
+  if(!Object.hasOwnProperty.call(voices,id))return
+  stopVoice()
+  prefs.speaker=id
+  prefs.voice=true
+  try{wx.setStorageSync(key,prefs)}catch(_){}
+}
+function audition(id){
+  if(!Object.hasOwnProperty.call(voices,id))return
+  stopVoice()
+  for(const index of [7,35,39])queue.push({id,index,preview:true})
+  playNext()
+}
+const words={chi:34,pon:35,kan:36,riichi:37,ron:38,tsumo:39,north:40}
 let player=null, timeout=null
 const queue=[]
 function stopVoice(){
@@ -62,8 +77,9 @@ function stopVoice(){
   try{if(old)old.destroy()}catch(_){}
 }
 function playNext(){
-  if(player || !queue.length || !prefs.voice)return
-  const index=queue.shift()
+  if(player || !queue.length)return
+  const {id,index,preview}=queue.shift()
+  if(!preview && !prefs.voice)return stopVoice()
   if(typeof wx==='undefined'||typeof wx.createInnerAudioContext!=='function'){queue.length=0;return}
   let ctx
   const done=()=>{
@@ -76,8 +92,11 @@ function playNext(){
   try{
     ctx=player=wx.createInnerAudioContext()
     ctx.onEnded(done)
-    ctx.onError(done)
-    ctx.src='voice/'+index+'.wav'
+    ctx.onError(()=>{
+      if(player===ctx && id!=='classic' && index<40)queue.unshift({id:'classic',index,preview})
+      done()
+    })
+    ctx.src='voice/'+(id==='classic'?'':id+'/')+index+'.wav'
     timeout=setTimeout(done,1600)
     ctx.play()
   }catch(_){stopVoice()}
@@ -89,9 +108,9 @@ function report(before,g){
   for(const e of g.log){
     if(!e.seq || e.seq<=previous)continue
     const id=e.type==='discard'?e.tile:words[e.type==='call'?e.kind:e.type]
-    if(Number.isInteger(id) && id>=0 && id<40)queue.push(id)
+    if(Number.isInteger(id) && id>=0 && id<(prefs.speaker==='classic'?40:41))queue.push({id:prefs.speaker,index:id})
   }
   if(queue.length>3)queue.splice(0,queue.length-3)
   playNext()
 }
-module.exports = { prefs, toggle, unlock, cue, report, stopVoice }
+module.exports = { prefs, toggle, unlock, cue, report, stopVoice, voices, chooseVoice, audition }

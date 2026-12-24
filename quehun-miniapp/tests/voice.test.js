@@ -28,6 +28,7 @@ test('同一动作只播一次，连续出牌和吃碰顺序正确，关闭语�
   const before={roomId:'r',log:[]}
   const discard={...before,log:[{type:'discard',tile:7,seq:1}]}
   const call={...before,log:discard.log.concat({type:'call',kind:'chi',seq:2},{type:'call',kind:'pon',seq:3})}
+  f.chooseVoice('classic')
   f.report(before,discard)
   f.report(discard,discard)
   f.report(discard,call)
@@ -39,4 +40,31 @@ test('同一动作只播一次，连续出牌和吃碰顺序正确，关闭语�
   assert.equal(heard.length,3)
   delete require.cache[file]
   assert.equal(require(file).prefs.voice,false)
+})
+
+test('两套新报牌各含 41 条单声道录音，试听不会修改全局开关',t=>{
+  const heard=[],storage={}
+  const file=require.resolve('../miniprogram/utils/feedback')
+  delete require.cache[file]
+  global.wx={getStorageSync:()=>({voice:false}),setStorageSync:(k,v)=>Object.assign(storage,v),
+    createInnerAudioContext:()=>({onEnded(fn){this.done=fn},onError(){},play(){heard.push(this.src);this.done()},destroy(){}})}
+  const f=require(file)
+  t.after(()=>{f.stopVoice();delete global.wx;delete require.cache[file]})
+  for(const id of ['soft','deep']){
+    for(let i=0;i<41;i++){
+      const d=fs.readFileSync(path.join(__dirname,'../miniprogram/voice',id,i+'.wav'))
+      assert.equal(d.readUInt16LE(22),1)
+      assert.equal(d.readUInt32LE(24),16000)
+      assert.equal(d.readUInt32LE(40),d.length-44)
+      assert.ok(d.length>7000 && d.length<40000 && d.subarray(44).some(x=>x!==0))
+    }
+    f.audition(id)
+    assert.deepEqual(heard.slice(-3),[7,35,39].map(i=>'voice/'+id+'/'+i+'.wav'))
+    assert.equal(f.prefs.voice,false)
+  }
+  f.chooseVoice('deep')
+  assert.equal(storage.speaker,'deep')
+  assert.equal(storage.voice,true)
+  f.report({roomId:'a',log:[]},{roomId:'a',log:[{type:'north',seq:1}]})
+  assert.equal(heard.at(-1),'voice/deep/40.wav')
 })

@@ -6,7 +6,7 @@ const path = require('node:path')
 const {createRequire} = require('node:module')
 
 // 运行真实页面事件处理函数，只替换微信接口、网络和画布。
-function launch(mode,phase,washizu=false) {
+function launch(mode,phase,washizu=false,cloud={}) {
   const entry = path.resolve(__dirname,'../miniprogram/game.js')
   const imports = createRequire(entry)
   const handlers = {}, texts = []
@@ -19,7 +19,7 @@ function launch(mode,phase,washizu=false) {
   const env = {wx,console,requestAnimationFrame(){},setTimeout(fn,ms){ if(ms===0) fn() },clearTimeout(){},
     require:name=>name.endsWith('game-cloud') ? {
       state:{openid:'u0'},initCloud:async()=>{},getProfile:()=>({nickname:'test'}),
-      callGame:()=>Promise.reject(Error('offline')),callRoom:e=>e.action==='exitGame'?Promise.resolve({status:'playing'}):Promise.reject(Error('offline'))
+      callGame:()=>Promise.reject(Error('offline')),callRoom:e=>e.action==='exitGame'?Promise.resolve({status:'playing'}):Promise.reject(Error('offline')),...cloud
     } : imports(name)}
   const example = {}
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../preview/scenarios.js'),'utf8'),
@@ -62,10 +62,10 @@ test('局内查看番型和牌河；退出和被解散都返回首页',async()=>
   const {run,tap,texts}=launch(4,'play')
   tap(90,18)
   assert.ok(texts.includes('可做番型 · 估算'))
-  tap(520,22)
+  tap(31,22)
   tap(148,20)
   assert.equal(run('overlay'),'river')
-  tap(520,22)
+  tap(31,22)
   tap(24,20)
   tap(270,151)
   await new Promise(resolve=>setImmediate(resolve))
@@ -92,7 +92,7 @@ test('十七步保存和使用方案、撤销、重置均保留实体牌',()=>{
   tap(148,20)
   assert.equal(run('overlay'),'plans')
   tap(422,90)
-  tap(520,24)
+  tap(31,24)
   tap(340,292)
   assert.equal(run('buildSelection.length'),0)
   tap(148,20)
@@ -156,7 +156,7 @@ test('各模式、鸣牌、组牌、弹窗均显示当前计时任务',()=>{
   assert.ok(call.texts.includes('你来响应'))
   assert.match(call.run('responseInfo(g,g.players[0]).tip'),/打.*你可选.*荣和.*碰.*吃/)
   call.run('g.players[0].options=null;g.callWaiting=[1,2]')
-  assert.match(call.run('responseInfo(g,g.players[0]).tip'),/等待 右家.*对家.*响应/)
+  assert.doesNotMatch(call.run('responseInfo(g,g.players[0]).tip'),/响应|吃|碰|杠|荣和/)
 })
 test('瓦西子允许横向拖入摸牌和一键整理，横拖不触发打牌',()=>{
   const {run,move,tap,texts}=launch(4,'play',true)
@@ -164,9 +164,9 @@ test('瓦西子允许横向拖入摸牌和一键整理，横拖不触发打牌',
   move(a.x+4,a.y+30,b.x+6,b.y+30)
   assert.equal(run('handOrder[0]'),a.id)
   assert.equal(run('pendingDiscard'),null)
-  tap(422,20)
+  tap(run('layout().sortX')+12,20)
   assert.ok(run('displayedHand(g,meOf(g)).every((t,i,a)=>!i||a[i-1].t<=t.t)'))
-  tap(490,55)
+  tap(68,92)
   assert.equal(run('overlay'),'exposed')
   assert.ok(texts.includes('他人看我'))
   assert.ok(texts.includes('你出牌'))
@@ -346,7 +346,7 @@ test('横屏变更后铺满整个画布，胶囊仅影响顶栏，按新坐标�
   assert.ok(run('handRects.length===14 && handRects.every(r=>r.x>=0 && r.x+r.w<=GW && r.y+r.h<=GH)'))
   tap(46+run('layout().quickX')+6,20)
   assert.equal(run('overlay'),'quick')
-  tap(46+run('view.barEnd')-44,25)
+  tap(46+35,25)
   assert.equal(run('overlay'),null)
   const r=run('handRects[13]')
   tap(46+r.x+5,r.y+22)
@@ -403,8 +403,71 @@ test('小屏切换偏好后保存，三人建房可打开规则解释并切换�
   tap(230,225)
   assert.equal(run('saved.confirm'),true)
   run("overlay=null;setScreen('create');createMode=3;createSettings=loadSettings(3);advanced=true;wx.showModal=o=>{globalThis.helpText=o.content};render()")
-  tap(498,25)
+  tap(105,25)
   assert.match(run('helpText'),/拔北/)
-  tap(488,175)
+  tap(217,240)
   assert.ok(run('createSettings.nuki'))
+})
+
+test('没有收到网络恢复通知也可以从左侧重连，断线前请求无法覆盖最新牌局',async()=>{
+  const pending=[]
+  const {run,tap,handlers}=launch(4,'play',false,{callGame:data=>new Promise((resolve,reject)=>pending.push({data,resolve,reject}))})
+  run("gamePollAlive=true;gamePollLoop()")
+  assert.equal(pending.length,1)
+  handlers.onNetworkStatusChange({isConnected:false})
+  run('render()')
+  tap(run('layout().quickX+15'),18)
+  assert.equal(pending.length,2)
+  assert.equal(pending[1].data.action,'get')
+  assert.equal(pending[1].data.knownVersion,undefined)
+  pending[1].reject(Error('offline'))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(run('gameFailCount'),1)
+  tap(run('layout().quickX+15'),18)
+  pending[2].resolve(run("({...g,version:17,turn:2})"))
+  await new Promise(resolve=>setImmediate(resolve))
+  pending[0].resolve(run("({...g,version:20,turn:3})"))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(run('gameState.version'),17)
+  assert.equal(run('gameState.turn'),2)
+  assert.ok(run('!netDown && !reconnecting && gamePollAlive && !busy'))
+  assert.ok(pending.every(x=>x.data.action==='get'))
+})
+test('前台断网主动探测，保留原座位和房间',async()=>{
+  let calls=0
+  const {run,handlers}=launch(3,'play',false,{callGame:async()=>{calls++;return run('({...g,version:3})')}})
+  run("gamePollAlive=true;let probe;setTimeout=(fn,ms)=>{if(ms===2500)probe=fn}")
+  handlers.onNetworkStatusChange({isConnected:false})
+  run('probe()')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls,1)
+  assert.ok(run("screen==='gameplay' && gameState.roomId===g.roomId && !netDown && !reconnecting"))
+})
+test('菜单进入规则和番型图鉴，半庄三麻、四麻按场风显示当前和总轮数',()=>{
+  const {run,tap,texts}=launch(4,'play')
+  tap(28,19);tap(155,201)
+  assert.equal(run('overlay'),'rules')
+  assert.ok(texts.includes('什么是役'))
+  tap(196,65)
+  assert.equal(run('ruleTab'),1)
+  tap(158,295)
+  assert.equal(run('rulePage'),1)
+  tap(346,65)
+  assert.ok(texts.includes('基本点'))
+  assert.equal(run("g.settings.rounds='south';g.round={bakaze:1,kyoku:4};roundLabel(g)"),'南1局 · 第5/8轮')
+  assert.equal(run("g.mode=3;roundLabel(g)"),'南2局 · 第5/6轮')
+})
+test('右上方不放操作按钮，小局流局和荣和均能从结算进入全员手牌',()=>{
+  const {run,tap}=launch(4,'end')
+  for(const type of ['ron','ryuukyoku']){
+    run("g.result.type='"+type+"';render()")
+    tap(154,25)
+    assert.equal(run('overlay'),'hands')
+    tap(22,25)
+    assert.equal(run('overlay'),null)
+  }
+  const p=launch(4,'play',true)
+  for(const panel of ['','menu','display','voices','exposed','rules','guide']){
+    assert.ok(p.run("overlay='"+panel+"';render();regions.every(r=>r.y>=42 || r.x+r.w<=GW-120)"),panel)
+  }
 })

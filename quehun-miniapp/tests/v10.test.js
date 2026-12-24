@@ -7,7 +7,7 @@ const tiles=(list,base=0)=>list.map((t,i)=>({t,id:base+i}))
 async function table(t,settings={},mode=4){
   const mock=createCloudMock()
   t.after(mock.restore)
-  mock.seedRoom('v',mode,Array.from({length:mode},(_,seat)=>({seat,openid:'u'+seat})),{...S.defaultsFor(mode),...settings})
+  mock.seedRoom('v',mode,Array.from({length:mode},(_,seat)=>({seat,openid:'u'+seat})),{...S.defaultsFor(mode),uniformTurns:false,...settings})
   const read=()=>mock.docs.get('g_v')
   const act=(seat,action,extra={})=>mock.callAs('u'+seat,{roomId:'v',action,expectedVersion:read()?.version,...extra})
   assert.equal((await act(0,'init')).code,0)
@@ -38,15 +38,15 @@ test('带版本的两次并发跳过都生效，仅摸一次',async t=>{
   assert.deepEqual(r.map(x=>x.code),[0,0])
   assert.equal(read().wall.length,n-1)
 })
-test('鸣牌先到期，荣和仍享有独立时限，300 秒出牌不延长响应',async t=>{
+test('鸣牌、荣和和旁观者使用相同出牌时限，不泄露其他响应者',async t=>{
   const {act,read}=await open(t,{1:{ron:true},2:{pon:true}})
   const g=read(), start=g.callWindow.startedAt
-  assert.equal((await act(1,'get')).data.autoDeadline,start+10000)
-  assert.equal((await act(2,'get')).data.autoDeadline,start+3000)
+  assert.equal((await act(1,'get')).data.autoDeadline,start+300000)
+  assert.equal((await act(2,'get')).data.autoDeadline,start+300000)
   g.callWindow.startedAt-=4000; g.autoDeadline-=4000
   const r=await act(1,'get')
   assert.deepEqual(r.data.callWaiting,[1])
-  assert.equal(r.data.autoDeadline,start+6000)
+  assert.equal(r.data.autoDeadline,start+296000)
   assert.equal((await act(1,'pass',{expectedVersion:g.version})).code,0)
 })
 test('本人碰一万后手中还有一万，流局不能听第五张或领取听牌费',async t=>{
@@ -60,6 +60,8 @@ test('本人碰一万后手中还有一万，流局不能听第五张或领取�
   g.players[3].hand=tiles([2,3,4,6,8,10,12,13,16,17,20,21,29],60)
   Object.assign(g,{turn:0,wall:[],autoSig:'',autoDeadline:0})
   const r=await act(0,'discard',{tileId:13})
+  assert.equal(r.data.result.hands.length,4)
+  assert.equal(r.data.result.hands[1].melds[0].length,3)
   assert.equal(r.data.result.tenpai[1],false)
   assert.equal(r.data.result.deltas[1],0)
 })
@@ -178,4 +180,63 @@ test('瓦西子出牌先到也保留最后排列，迟到的理牌不覆盖出�
   assert.notEqual((await act(turn,'reorder',{ids,expectedVersion:version})).code,0)
   assert.deepEqual(read().players[turn].hand.map(t=>t.id),ids.filter(id=>id!==tileId))
   assert.equal(read().players[turn].discards.length,1)
+})
+
+test('统一弃牌展示时间，不透露谁能鸣牌，不会在观察期内提前摸牌',async t=>{
+  const {read,act}=await table(t,{uniformTurns:true,thinkTime:20})
+  const g=read(),seat=g.turn,p=g.players[seat]
+  for(const other of g.players)if(other!==p)other.hand=tiles([1,2,4,5,8,11,14,16,18,19,22,26,31],150)
+  p.hand[0]={t:33,id:260}
+  const count=g.wall.length
+  const v=(await act(seat,'discard',{tileId:260})).data
+  assert.equal(v.phase,'call')
+  assert.equal(v.turn,(seat+1)%4)
+  assert.deepEqual(v.callWaiting,[])
+  assert.deepEqual(read().callWindow.eligible,{})
+  assert.equal(read().wall.length,count)
+  assert.ok(v.autoDeadline-v.syncDeadline>=19000)
+  assert.ok(!v.result && !v.replay)
+  read().callWindow.showUntil=Date.now()-1
+  const after=(await act(seat,'get')).data
+  assert.equal(after.phase,'play')
+  assert.equal(read().wall.length,count-1)
+})
+test('同一张牌有多家可响应时仅本人知道，公示信息不暴露跳过和荣和意向',async t=>{
+  const {act}=await open(t,{1:{chi:[[0,1,2]]},2:{pon:true},3:{ron:true}})
+  const a=(await act(1,'get')).data
+  const b=(await act(0,'get')).data
+  assert.deepEqual(a.callWaiting,[1])
+  assert.deepEqual(b.callWaiting,[])
+  assert.equal(a.autoDeadline,b.autoDeadline)
+  await act(1,'pass')
+  const c=(await act(2,'get')).data
+  assert.deepEqual(c.callWaiting,[2])
+  assert.ok(!c.log.some(e=>e.type==='pass'||e.type==='ronPending'))
+})
+test('和牌与荒牌结束后都只公开最终牌面和副露，不包含牌池或手牌编号',async t=>{
+  const {read,act}=await table(t)
+  const g=read(),p=g.players[g.turn]
+  p.hand=tiles([0,1,2,3,4,5,6,7,8,9,10,11,31,31],150)
+  p.drawnId=163
+  const r=await act(g.turn,'tsumo')
+  assert.equal(r.code,0,r.msg)
+  const result=(await act((g.turn+1)%4,'get')).data.result
+  assert.equal(result.hands.length,4)
+  assert.equal(result.hands[g.turn].hand.length,14)
+  assert.ok(!/"(id|openid|pool|queue|wall|hidden)"/.test(JSON.stringify(result.hands)))
+  for(let i=0;i<4;i++)await act(i,'next')
+  const next=(await act(0,'get')).data
+  assert.ok(!next.result && next.previous.result.hands.length===4)
+  assert.ok(!next.players[1].hand)
+})
+
+test('展示期结束后仍有真人可碰，保持当前操作版本并受理此前点选',async t=>{
+  const {read,act}=await open(t,{2:{pon:true}})
+  const g=read(), expectedVersion=g.version
+  g.callWindow.showUntil=Date.now()-1
+  const current=await act(2,'get')
+  assert.equal(current.data.moveVersion,g.moveVersion)
+  assert.ok(current.data.players[2].options.pon)
+  assert.equal((await act(2,'call',{type:'pon',ids:[201,202],expectedVersion})).code,0)
+  assert.equal(read().players[2].melds[0].type,'pon')
 })

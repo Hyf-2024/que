@@ -45,6 +45,7 @@ function makeGame(mode, phase, washizu=false) {
       hand:[0,1,2,3,4,5,11,12,13,23,24,25,9].map(t=>({t,red:t===4})),
       win:{t:9},melds:[],dora:[19],ura:[26]
     }
+    g.result.hands=g.players.map((p,i)=>({seat:i,hand:i===1?g.result.reveal.hand:Array.from({length:13},(_,j)=>({t:(j+6*i)%34})),melds:[]}))
     g.players[1].score = 30200; g.players[0].score = 19800
   }
   if (mode === 4 && phase === 'play') {

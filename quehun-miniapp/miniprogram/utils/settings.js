@@ -21,12 +21,6 @@ const OPTIONS = {
     labels: ['3 秒', '5 秒', '10 秒', '20 秒', '30 秒', '40 秒', '60 秒', '300 秒'],
     values: [3, 5, 10, 20, 30, 40, 60, 300]
   },
-  callTime: {
-    label:'吃碰杠',labels:['3 秒','5 秒','10 秒'],values:[3,5,10]
-  },
-  ronTime: {
-    label:'荣和',labels:['5 秒','10 秒','15 秒','20 秒'],values:[5,10,15,20]
-  },
   minHan: {
     label: '番缚',
     labels: ['无番缚', '1 番缚', '2 番缚', '3 番缚', '4 番缚'],
@@ -54,8 +48,7 @@ const DEFAULT_SETTINGS = {
   fantaan: true,
   redFives: true,
   thinkTime: 20,
-  callTime: 5,
-  ronTime: 10,
+  uniformTurns: true,
   kuikae: true,
   nuki: false,
   chi3: false,

@@ -429,13 +429,13 @@ test('快捷消息限制成员、选项和发送间隔',async t=>{
   assert.equal((await send('u2',2)).code,0)
 })
 
-test('三麻建房保留自选规则，非法时限回退，新四人房不启用拔北',async t=>{
+test('三麻建房保留自选规则，响应时限跟随出牌，新四人房不启用拔北',async t=>{
   const mock=createRoomMock()
   t.after(mock.restore)
   const create=async mode=>mock.stores.rooms.get((await mock.callAs('host'+mode,{action:'create',mode,
     settings:{thinkTime:40,ronTime:15,callTime:90,abortive:false,tenpaiRepeat:false,chi3:true,nuki:true}})).data.roomId).settings
   const s=await create(3)
-  assert.deepEqual([s.thinkTime,s.ronTime,s.callTime],[40,15,5])
+  assert.deepEqual([s.thinkTime,s.ronTime,s.callTime],[40,40,40])
   assert.ok(s.chi3 && s.nuki && !s.abortive && !s.tenpaiRepeat)
   assert.equal((await create(4)).nuki,false)
 })
