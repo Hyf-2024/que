@@ -13,14 +13,22 @@ function automatic(g, me, flags) {
   return null
 }
 
+// 只把系统安全区用于布局。右上角胶囊仅限制顶部工具栏，不裁切整列。
 function viewport(sys,menu) {
-  const w=sys.windowWidth, h=sys.windowHeight, safe=sys.safeArea||{}
-  const left=Math.max(0,safe.left||0), top=Math.max(0,safe.top||0)
-  let right=Math.min(w,safe.right||w)
-  if(menu && menu.left>w*.65 && menu.top<h*.25 && menu.height>0) right=Math.min(right,menu.left-5)
-  const width=right-left, height=Math.min(h,safe.bottom||h)-top
-  const scale=Math.min(1,width/568,height/320)
-  return {left,top,scale,width:width/scale,height:height/scale}
+  const w=Number(sys.windowWidth)||568, h=Number(sys.windowHeight)||320
+  const safe=sys.safeArea||{}
+  // 部分设备旋转或进入分屏后仍会返回旧屏幕的安全区坐标。
+  const inset=(distance,extent)=>distance>0 && distance<=extent*.2 ? distance : 0
+  const left=inset(safe.left,w), top=inset(safe.top,h)
+  const right=w-inset(w-safe.right,w), bottom=h-inset(h-safe.bottom,h)
+  const usableW=right-left, usableH=bottom-top
+  const scale=Math.min(usableW/568,usableH/320,Math.max(1,Math.min(usableW/656,usableH/356)))
+  const width=usableW/scale, height=usableH/scale
+  const covered=menu && menu.height>0 && menu.top>=0 && menu.top<h*.25 &&
+    menu.left>w*.65 && menu.left<w && menu.top+menu.height>top
+  const barEnd=covered?Math.min(width,(menu.left-left-5)/scale):width
+  const barBottom=covered?Math.max(0,(menu.top+menu.height-top)/scale):0
+  return {left,top,width,height,scale,barEnd,barBottom,windowWidth:w,windowHeight:h}
 }
 
 const samples={}
