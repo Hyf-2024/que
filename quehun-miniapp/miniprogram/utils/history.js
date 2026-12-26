@@ -3,7 +3,7 @@ const key='que_hands_v10_'
 function snapshot(g){
   const r=g.result
   return {id:g.roomId+'_'+g.recordNo,room:g.roomId,seq:g.recordNo,mode:g.mode,
-    washizu:g.settings.washizu,round:g.round,me:g.meSeat,at:Date.now(),
+    skill:!!g.settings.skill,washizu:g.settings.washizu,round:g.round,me:g.meSeat,at:Date.now(),
     players:g.players.map(p=>({seat:p.seat,nick:p.nickname,bot:p.isBot,score:p.score})),
     winner:r.winnerSeat,from:r.fromSeat,type:r.type,final:r.final||null}
 }

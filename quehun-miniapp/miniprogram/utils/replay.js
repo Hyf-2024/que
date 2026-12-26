@@ -8,11 +8,12 @@ function frame(record,step,seat){
     if(e.hand)hands[e.seat]=e.hand
     if(e.queue)queue=e.queue
     if(e.dora)dora=e.dora
+    if(e.river!=null)rivers[e.seat][e.river]=e.replacement
     if(e.melds)melds[e.seat]=e.melds
     if(['discard','riichi'].includes(e.kind))rivers[e.seat].push(e.tile)
   }
   const e=events[step]
   return {hands,rivers,melds,queue,dora,hand:hands[seat],event:e,
-    label:e?names[e.kind]:result.type==='ron'?'荣和':result.type==='tsumo'?'自摸':result.reason||'流局'}
+    label:e?(e.kind==='skill'?'发动'+(e.name||'技能'):names[e.kind]):result.type==='ron'?'荣和':result.type==='tsumo'?'自摸':result.reason||'流局'}
 }
 module.exports={frame}

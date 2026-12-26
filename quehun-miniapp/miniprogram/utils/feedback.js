@@ -1,6 +1,6 @@
 // 短音直接合成，首次触摸后启用。设备不支持时保留视觉反馈。
 const key = 'que_table_v1'
-const prefs = { speaker:'soft', voice:true, sound: true, buzz: true, motion: true, sort: true, theme: 0 }
+const prefs = { speaker:'solo', voice:true, sound: true, buzz: true, motion: true, sort: true, theme: 0 }
 try { Object.assign(prefs, wx.getStorageSync(key) || {}) } catch (_) {}
 let audio = null
 const sounds = {}
@@ -51,21 +51,22 @@ function cue(name, buzz = false) {
   } catch (_) {}
 }
 // 报牌按云端已确认的动作顺序播放，快速连续鸣牌只保留最近几条。
-const voices={soft:'温柔女声',deep:'沉稳男声',classic:'原版报牌'}
-if(!Object.hasOwnProperty.call(voices,prefs.speaker))prefs.speaker='soft'
+const voices={lark:'晴声 · 清亮女声',jade:'晚晴 · 柔和女声',pine:'松声 · 醇厚男声',solo:'牌友 · 清朗男声',table:'牌友 · 轻快合报',soft:'温柔女声',deep:'沉稳男声',classic:'原版报牌'}
+if(!Object.hasOwnProperty.call(voices,prefs.speaker))prefs.speaker='solo'
 function chooseVoice(id){
   if(!Object.hasOwnProperty.call(voices,id))return
   stopVoice()
   prefs.speaker=id
-  prefs.voice=true
   try{wx.setStorageSync(key,prefs)}catch(_){}
 }
 function audition(id){
   if(!Object.hasOwnProperty.call(voices,id))return
   stopVoice()
-  for(const index of [7,35,39])queue.push({id,index,preview:true})
+  for(const index of [6,35,39])queue.push({id,index,preview:true})
   playNext()
 }
+const alternatives={35:45,36:46,38:47,39:48}
+const variants={}
 const words={chi:34,pon:35,kan:36,riichi:37,ron:38,tsumo:39,north:40}
 let player=null, timeout=null
 const queue=[]
@@ -76,9 +77,13 @@ function stopVoice(){
   player=null
   try{if(old)old.destroy()}catch(_){}
 }
+function voicePath(id,index){
+  const suffix=['classic','soft','deep'].includes(id)?'.wav':'.mp3'
+  return 'voice/'+(id==='classic'?'':id+'/')+index+suffix
+}
 function playNext(){
   if(player || !queue.length)return
-  const {id,index,preview}=queue.shift()
+  const {id,index,preview,original}=queue.shift()
   if(!preview && !prefs.voice)return stopVoice()
   if(typeof wx==='undefined'||typeof wx.createInnerAudioContext!=='function'){queue.length=0;return}
   let ctx
@@ -93,10 +98,14 @@ function playNext(){
     ctx=player=wx.createInnerAudioContext()
     ctx.onEnded(done)
     ctx.onError(()=>{
-      if(player===ctx && id!=='classic' && index<40)queue.unshift({id:'classic',index,preview})
+      if(player===ctx && id!=='classic'){
+        const fallback=original??index
+        if(id==='table' && index!==fallback)queue.unshift({id,index:fallback,preview})
+        else if(fallback<40 || fallback===40 && id!=='soft')queue.unshift({id:fallback===40?'soft':'classic',index:fallback,preview})
+      }
       done()
     })
-    ctx.src='voice/'+(id==='classic'?'':id+'/')+index+'.wav'
+    ctx.src=voicePath(id,index)
     timeout=setTimeout(done,1600)
     ctx.play()
   }catch(_){stopVoice()}
@@ -107,10 +116,25 @@ function report(before,g){
   const previous=old.length?old[old.length-1].seq||0:0
   for(const e of g.log){
     if(!e.seq || e.seq<=previous)continue
+    if(e.type==='deal'){
+      // 快速确认下一局时让正在播的短句自然收尾，只保留尚未播出的和牌。
+      for(let i=queue.length-1;i>=0;i--){
+        if(![38,39].includes(queue[i].original))queue.splice(i,1)
+      }
+      continue
+    }
+    if(e.type==='skill')continue
     const id=e.type==='discard'?e.tile:words[e.type==='call'?e.kind:e.type]
-    if(Number.isInteger(id) && id>=0 && id<(prefs.speaker==='classic'?40:41))queue.push({id:prefs.speaker,index:id})
+    if(!Number.isInteger(id) || id<0 || id>=(prefs.speaker==='classic'?40:41))continue
+    if(id===38 || id===39)queue.length=0
+    let index=id
+    if(prefs.speaker==='table' && alternatives[id]){
+      if(variants[id])index=alternatives[id]
+      variants[id]=!variants[id]
+    }
+    queue.push({id:prefs.speaker,index,original:id})
   }
   if(queue.length>3)queue.splice(0,queue.length-3)
   playNext()
 }
-module.exports = { prefs, toggle, unlock, cue, report, stopVoice, voices, chooseVoice, audition }
+module.exports = { prefs, toggle, unlock, cue, report, stopVoice, voices, voicePath, chooseVoice, audition }

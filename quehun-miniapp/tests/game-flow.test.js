@@ -249,3 +249,30 @@ test('非三麻不能拔北，托管要求明确开关且可取消',async t=>{
   assert.equal((await act('delegate',true)).data.players[game.turn].delegated,true)
   assert.equal((await act('delegate',false)).data.players[game.turn].delegated,false)
 })
+
+test('技能操作走真实房间和牌局接口，B 桌一次重铸只扣一次，过期重放不再次扣款',async t=>{
+  const mock=createCloudMock()
+  t.after(mock.restore)
+  const room=async (action,id='u0')=>{
+    const r=await mock.callRoomAs(id,action)
+    assert.equal(r.code,0,r.msg)
+    return r.data
+  }
+  const {roomId}=await room({action:'create',mode:4,settings:{skill:true,economy:'B',rescue:true}})
+  for(let seat=1;seat<4;seat++){
+    await room({action:'join',roomId},'u'+seat)
+    await room({action:'ready',roomId,ready:true},'u'+seat)
+  }
+  await room({action:'start',roomId})
+  await mock.callAs('u0',{roomId,action:'init'})
+  const read=()=>mock.docs.get('g_'+roomId)
+  const p=read().players[read().turn]
+  const event={action:'skill',id:'reforge',ids:[p.hand[0].id],roomId,expectedVersion:read().version}
+  const first=await mock.callAs(p.openid,event)
+  assert.equal(first.code,0,first.msg)
+  assert.equal(first.data.skills.funds,39600)
+  assert.equal(first.data.skills.items.length,6)
+  assert.notEqual((await mock.callAs(p.openid,event)).code,0)
+  assert.equal(read().players[p.seat].score,39600)
+  assert.equal(read().buried.length,1)
+})

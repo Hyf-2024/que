@@ -22,6 +22,22 @@ function strategy(p, table) {
   const ownRiver = new Set(p.discards.map(d => d.t))
   const safe = t => threats.filter(q => q.river.includes(t)).length
 
+  // 侦察只说明这一张牌仍在目标手里，不能当作安全牌或推断整手牌。
+  const modern=table.skills && !table.legacyBot
+  const marks=modern && table.omit!=='blind' ? table.skills.marks : []
+  function exposure(t){
+    let extra=0
+    for(const mark of marks){
+      const q=opponents.find(o=>o.seat===mark.target)
+      if(!q || q.river.includes(t) || !(q.riichi || q.open>=2))continue
+      const distance=Math.abs(t-mark.t)
+      if(!distance)extra+=left[t]===0?0:3
+      else if(t<27 && Math.floor(t/9)===Math.floor(mark.t/9) && distance<=2)
+        extra+=distance===1?6:4
+    }
+    return extra
+  }
+
   // 已有役牌、可食断或染手时才考虑开门。宝牌只能在有役后加番。
   function potential(hand, melds) {
     const tiles = hand.concat(meldTiles(melds))
@@ -102,8 +118,8 @@ function strategy(p, table) {
       const danger = hard ? risk(t) : threats.length-safe(t)
       const defense=hard?(protect?1.8:chase ? .65 : 1)*(closing?1.3:1):1
       const penalty = defense * danger * (v.sh>=2 ? 155 : v.sh===1 ? (hard?68:42) : 12)
-      const cost = easy ? 30*v.sh + (counts[t]>1?5:0) + (simple(t)?2:0) + (v.viable?0:25)
-        : 100*v.sh + keep + penalty - (hard?5:4)*v.outs + (v.furiten?32:0) + (v.viable?0:110)
+      const cost = (easy ? 30*v.sh + (counts[t]>1?5:0) + (simple(t)?2:0) + (v.viable?0:25)
+        : 100*v.sh + keep + penalty - (hard?5:4)*v.outs + (v.furiten?32:0) + (v.viable?0:110)) + (marks.length ? exposure(t) : 0)
       const candidate={...v,cost,tile}
       candidates.push(candidate)
       if (!best || cost < best.cost) best = candidate
@@ -131,9 +147,9 @@ function strategy(p, table) {
       const tile = p.queue.slice().sort((a,b)=>danger(a)-danger(b))[0]
       return {tileId:tile?.id}
     }
-    if (p.riichi) return {tileId:p.drawnId}
+    if (p.riichi || p.magic?.lock) return {tileId:p.drawnId}
     const best = select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true) || select(p.hand,p.melds,p.forbidden)
-    return {tileId:best?.tile.id, riichi:!!best && closed(p.melds) && p.score>=1000 &&
+    return {tileId:best?.tile.id, riichi:!!best && !p.magic?.forced && closed(p.melds) && p.score>=1000 &&
       best.outs>0 && !best.furiten && table.wallCount>=4 && !(protect && threats.length && best.outs<4)}
   }
 
@@ -188,6 +204,66 @@ function strategy(p, table) {
     }
     return null
   }
-  return {call, discard, kan}
+  // 与真人共用技能菜单。只以可见牌估算进张、目标威胁及点差。
+  function skill(){
+    const menu=table.skills
+    if(!menu || table.omit==='all')return
+    const available=id=>menu.items.find(it=>it.id===id && !it.reason && table.omit!==id)
+    if(!menu.items.some(it=>!it.reason))return
+    const cash=table.economy==='B', behind=lead<=-6000
+    const pay=(!cash || (p.score>7000 && (behind || table.late && lead<0)))
+    if(available('rescue') && (modern?table.wallCount>=8:!closing) && (!cash || behind))return {id:'rescue'}
+    if(available('pact') && table.wallCount>=4 && (!cash || pay && menu.remaining>=3 &&
+       (!modern || table.wallCount>=16 && table.late)))return {id:'pact'}
+    const targets=menu.targets.map(t=>({...t,...opponents.find(o=>o.seat===t.seat)}))
+    // 末局先看能否跨过相邻名次，避免只要有人领先就锁同一人。
+    const weight=q=>Number(q.dealer)*2+q.open*2+Number(q.riichi)*5+
+      (modern ? (table.late && Math.abs(q.score-p.score)<=8000?3:0)+
+        Math.max(-1,Math.min(2,(q.score-p.score)/6000)) : q.score/6000)
+    targets.sort((a,b)=>weight(b)-weight(a) || (a.seat-p.seat+4)%4-(b.seat-p.seat+4)%4)
+    const lock=targets.find(t=>t.lock)
+    const attack=table.late || lock?.open || (behind && lock?.dealer)
+    const reserve=!p.lockUsed && (behind || table.late || lock?.open)
+    if(available('lock') && pay && (!modern || !cash || Math.abs(lock?.score-p.score)<8000) && table.wallCount>=28 && lock && attack && (!cash || table.late && behind))
+      return {id:'lock',target:lock.seat}
+    const forge=available('reforge')
+    const back=available('rollback')
+    if((forge || back) && !threats.length && !closing){
+      const counts=M.countsOf(p.hand)
+      const value=x=>bonus(x)*6+(counts[x.t]-1)*4+Number(honors.includes(x.t))+
+        (x.t>=27?0:[-2,-1,1,2].reduce((v,k)=>v+
+          (Math.floor((x.t+k)/9)===Math.floor(x.t/9) && counts[x.t+k]?3-Math.abs(k):0),0))
+      const sorted=p.hand.slice().sort((a,b)=>value(a)-value(b))
+      const worst=sorted[0], sh=shanten(M.typesOf(p.hand),p.melds.length)
+      if(back && sh>0 && sh<=(modern?3:2) && (!cash || pay && table.late) && value(worst)<=4){
+        // 先比较向听，再分别验证回填河牌和本巡舍牌不会造成振听。
+        for(const i of menu.river.slice(-5)){
+          const old=p.discards[i]
+          if(!modern && value(old)<-2)continue
+          const hand=sorted.slice(1).concat(old)
+          if(shanten(M.typesOf(hand),p.melds.length)>=sh)continue
+          const best=select(hand,p.melds)
+          if(best && best.sh<sh && best.viable && !best.furiten &&
+             (best.sh || !M.legalWaits(hand.filter(t=>t!==best.tile),p.melds,mode).includes(worst.t)))
+            return {id:'rollback',river:i,tileId:worst.id}
+        }
+      }
+      if(forge && sh>=1 && (!cash || pay && sh>=2)){
+        const junk=sorted.filter(t=>value(t)<=1)
+        // 至少留一张自然打出。边缘手不为孤张耗光后续回溯、契约的预算。
+        const n=Math.min(forge.max,cash?1:sh>=4?3:sh>=3?2:1,junk.length-Number(!!modern))
+        const save=modern && (sh===1 || cash && (sh<3 || !behind))
+        if(!save && n && (!reserve || p.magic.draws>=4) && (sh>1 || junk.length>=2) &&
+           (p.magic.draws>=2 || junk.length>=5) && (!cash || p.magic.draws>=3 && table.late))
+          return {id:'reforge',ids:junk.slice(0,n).map(t=>t.id)}
+      }
+    }
+    const scout=targets.find(q=>q.slots.length && (q.riichi || q.open>=2 || !modern && closing))
+    if(available('scout') && scout && (!cash || behind && table.late && scout.riichi && p.score>12000 && (!modern || threats.length>=2)) &&
+       !p.riichi && !p.magic.lock &&
+       (!p.magic.uses.scout || threats.length && p.magic.uses.scout<2))
+      return {id:'scout',target:scout.seat,slot:scout.slots[scout.slots.length-1]}
+  }
+  return {call,discard,kan,skill}
 }
-module.exports={strategy,makeShanten}
+module.exports={strategy}

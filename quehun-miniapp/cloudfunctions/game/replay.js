@@ -36,6 +36,8 @@ function view(g,seat){
       hands:r.hands.map((hand,i)=>i===seat?hand:hand.map(visible)),queue:r.queues?.[seat]||[]}
     const out={kind:r.kind,seat:r.seat}
     if(r.dora)out.dora=r.dora
+    if(r.name)out.name=r.name
+    if(r.river!=null){out.river=r.river;out.replacement=r.replacement}
     if(r.melds)out.melds=r.melds.map(m=>m.map(x=>x%68))
     if(r.group)out.group=r.group.map(x=>x%68)
     if(r.tile!=null)out.tile=['draw','rinshan','replacement'].includes(r.kind) ?

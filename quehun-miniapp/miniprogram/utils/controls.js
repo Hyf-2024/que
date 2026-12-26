@@ -7,7 +7,7 @@ function automatic(g, me, flags) {
   }
   if (g.phase==='play' && g.turn===me.seat && g.mode!==2) {
     if(me.tsumo) return flags.win ? {action:'tsumo'} : null
-    if(flags.cut && me.riichi && me.drawnId!=null && !(me.ankan||[]).length &&
+    if(flags.cut && !g.skills?.items.some(it=>!it.reason) && me.riichi && me.drawnId!=null && !(me.ankan||[]).length &&
       me.hand.some(t=>t.id===me.drawnId)) return {action:'discard',tileId:me.drawnId}
   }
   return null

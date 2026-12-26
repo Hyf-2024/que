@@ -1,0 +1,186 @@
+// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash]
+const fs=require('node:fs')
+const assert=require('node:assert/strict')
+const {createCloudMock}=require('../tests/helpers/mock-cloud')
+const {defaultsFor}=require('../miniprogram/utils/settings')
+const {simulation:E,restore}=createCloudMock()
+restore()
+const ids=['scout','reforge','rollback','pact','lock','rescue']
+const [start,count,profile,file,concurrency,difficulty='normal',suite='standard']=process.argv.slice(2)
+const n=Number(count)
+assert(['original','previous','strategy','tuned'].includes(profile) && ['easy','normal'].includes(difficulty) && ['standard','cash'].includes(suite) && n>0 && Number.isInteger(+start))
+function random(seed){
+  let n=seed>>>0
+  return ()=>{
+    n=(n+0x6D2B79F5)>>>0
+    let z=Math.imul(n^n>>>15,n|1)
+    z^=z+Math.imul(z^z>>>7,z|61)
+    return ((z^z>>>14)>>>0)/4294967296
+  }
+}
+function verify(g,prior){
+  const tiles=[...g.wall,...g.deadWall,...g.buried]
+  for(const p of g.players){
+    tiles.push(...p.hand,...p.discards.filter(t=>!t.called),...p.melds.flatMap(m=>m.tiles))
+    assert.equal(p.hand.length+3*p.melds.length,g.phase==='play' && p.seat===g.turn || g.result?.type==='tsumo' && g.result.winnerSeat===p.seat?14:13)
+  }
+  if(g.result?.type==='ron' && g.record.at(-1).kind==='robbed'){
+    const missing=prior.filter(t=>!tiles.some(x=>x.id===t.id))
+    assert.equal(missing.length,1)
+    assert.equal(missing[0].t,g.result.tile)
+    tiles.push(...missing)
+  }
+  assert.equal(tiles.length,136)
+  for(const t of tiles)assert.equal(t.t,Math.floor(t.id/4))
+  assert.equal(new Set(tiles.map(t=>t.id)).size,136)
+  assert.equal(g.rinshanUsed,g.kanCount+g.players.reduce((a,p)=>a+p.magic.swaps,0))
+  assert.equal(g.doraIndicators.length,1+g.kanCount)
+  assert.equal(g.players.reduce((a,p)=>a+p.score+(g.settings.economy==='B'?p.magic.spent:0),0)
+    +1000*g.round.riichiSticks,g.total)
+}
+function add(map,key,obj){
+  const row=map[key] ||= {}
+  for(const [k,v] of Object.entries(obj))row[k]=(row[k]||0)+v
+}
+function play(seed,economy,variant,seat,checks){
+  const initialPoints=economy==='A'?25000:40000
+  const g={version:0,status:'playing',mode:4,minHan:0,dealer:seed%4,firstDealer:seed%4,log:[],
+    settings:{...defaultsFor(4),skill:true,uniformTurns:false,economy,rescue:['rescue','unassisted'].includes(variant),
+      initialPoints,returnPoints:initialPoints+5000,rounds:'south',original:profile==='original',previous:['previous','strategy'].includes(profile),legacyBot:profile==='previous'},
+    round:{kyoku:0,bakaze:0,honba:0,riichiSticks:0},
+    players:[0,1,2,3].map(i=>({...E.newPlayer({isBot:true,openid:String(i)},i,initialPoints),
+      difficulty,omit:variant==='off'?'all':seat===i?(variant==='unassisted'?'rescue':variant):''}))}
+  const out={match:{matches:1,hands:0},seats:{},skill:{},focus:{},totals:{},byRank:{},bySeat:{}}
+  const users=Array.from({length:4},()=>new Set())
+  let hand=0, cost=0
+  const old=Math.random
+  try{
+    do{
+      assert(hand<80)
+      Math.random=random(Math.imul(seed,65537)+hand)
+      if(!hand)E.dealRound(g)
+      else if(!E.nextRound(g))break
+      const prior=g.players.flatMap(p=>p.hand).concat(g.wall,g.deadWall)
+      const hash=g.players.flatMap(p=>p.hand.slice(0,13)).concat(g.players[g.dealer].hand[13],g.wall,g.deadWall).map(x=>x.id).join(',')
+      if(checks[hand])assert.equal(hash,checks[hand])
+      else checks[hand]=hash
+      const before=g.players.map(p=>p.score)
+      const ranks=g.players.slice().sort((a,b)=>b.score-a.score ||
+        (a.seat-g.firstDealer+4)%4-(b.seat-g.firstDealer+4)%4).map(p=>p.seat)
+      g.total=4*initialPoints-cost
+      for(let k=0;g.phase!=='end';k++){
+        assert(k<360,'循环 '+seed)
+        assert(E.maybeAutoAct(g),'停滞 '+seed+' '+g.phase)
+        if(g.autoDeadline)g.autoDeadline=1
+        if(n<=2 || g.phase==='end')verify(g,prior)
+      }
+      hand++
+      const r=g.result, draw=Number(r.type==='ryuukyoku')
+      add(out,'match',{hands:1,draws:draw,kans:g.kanCount,contracts:g.players.reduce((a,p)=>a+p.magic.swaps,0),
+        bonus:Number(!!r.yaku?.some(y=>y.name==='岭上契约')),buried:g.buried.length})
+      for(const p of g.players){
+        const i=p.seat,m=p.magic
+        if(economy==='B')cost+=m.spent
+        const row={hands:1,win:+(i===r.winnerSeat),dealIn:+(i===r.fromSeat),net:p.score-before[i],
+          draw,spent:m.spent,restricted:m.restricted,used:Object.values(m.uses).reduce((a,b)=>a+b,0)}
+        add(out.seats,i,row)
+        add(out,'totals',row)
+        if(i===seat)add(out,'focus',row)
+        for(const id of ids)if(m.uses[id])add(out.skill,id,{...row,uses:m.uses[id]})
+        for(const id of ['victim','lock','rescue']){
+          if(id==='victim'?m.victim:m.uses[id]){
+            const stats={...row,uses:id==='victim'?m.victim:m.uses[id]}
+            add(out.byRank,id+(ranks.indexOf(i)+1),stats)
+            add(out.bySeat,id+i,stats)
+          }
+        }
+        if(m.victim)add(out.skill,'victim',{...row,uses:m.victim})
+        for(const id of Object.keys(m.uses)){
+          users[i].add(id)
+          add(out.seats[i],'uses',{[id]:m.uses[id]})
+        }
+        if(m.victim)users[i].add('victim')
+      }
+    }while(true)
+  }finally{Math.random=old}
+  for(const {seat:i,rank,pool} of g.result.final){
+    const row={matches:1,rank,first:+(rank===1),net:pool}
+    for(const id of users[i])add(out.skill,id,{matches:1,rank,first:+(rank===1)})
+    add(out.seats,i,row)
+    add(out,'totals',row)
+    if(i===seat)add(out,'focus',row)
+  }
+  assert.equal(out.totals.net+cost,0)
+  return out
+}
+function sample(seed){
+  const checks=[], results={}
+  for(const economy of suite==='cash'?['B']:['A','B']){
+    const detailed=economy==='A'||suite==='cash'
+    const tables=detailed?['off','full','rescue']:['off','full']
+    for(const variant of tables)results[economy+variant]=play(seed,economy,variant,-1,checks)
+    const omissions=['all']
+    if(detailed){
+      omissions.push(...ids.slice(0,5),'unassisted')
+      if(profile!=='previous')omissions.push('blind')
+    }
+    for(const variant of omissions){
+      const key=economy+'-'+variant
+      results[key]=[]
+      for(let seat=0;seat<4;seat++){
+        const r=play(seed,economy,variant,seat,checks)
+        const base=results[economy+(variant==='unassisted'?'rescue':'full')].seats[seat]
+        const f=r.focus
+        r.paired={net:base.net-f.net,rank:f.rank-base.rank,first:base.first-f.first}
+        r.perSeat={[seat]:r.paired}
+        results[key].push(r)
+      }
+    }
+  }
+  return results
+}
+function combine(to,from){
+  for(const [k,v] of Object.entries(from)){
+    if(typeof v==='object')combine(to[k]||={},v)
+    else to[k]=(to[k]||0)+v
+  }
+}
+function summarize(samples){
+  const report={start:+start,n,profile,difficulty,suite,hands:0,matches:0,runs:{}}
+  const deltas={}
+  for(const sample of samples)for(const [key,group] of Object.entries(sample)){
+    const run=report.runs[key]||={}
+    for(const r of [].concat(group)){
+      combine(run,r)
+      report.hands+=r.match.hands
+      report.matches++
+    }
+    if(Array.isArray(group)){
+      const avg=group.reduce((a,x)=>a+x.paired.net/4,0)
+      ;(deltas[key]||=[]).push(avg)
+    }
+  }
+  for(const [key,values] of Object.entries(deltas)){
+    const mean=report.runs[key].paired.net/(4*n)
+    report.runs[key].paired.seedSE=Math.sqrt(values.reduce((s,x)=>s+(x-mean)**2,0)/(n*Math.max(1,n-1)))
+  }
+  fs.writeFileSync(file,JSON.stringify(report,null,2)+'\n')
+  console.log(file,report.matches,'matches',report.hands,'hands')
+}
+if(process.send){
+  process.on('message',seed=>process.send({seed,result:sample(seed)}))
+}else{
+  const samples=[],workers=Math.min(n,Number(concurrency)||6)
+  let next=0,done=0
+  for(let i=0;i<workers;i++){
+    const child=require('node:child_process').fork(__filename,process.argv.slice(2))
+    const dispatch=()=>next<n?child.send(+start+next++):child.disconnect()
+    child.on('message',({seed,result})=>{
+      samples[seed-start]=result
+      dispatch()
+      if(++done===n)summarize(samples)
+    })
+    child.on('exit',code=>{if(code)process.exitCode=1})
+    dispatch()
+  }
+}

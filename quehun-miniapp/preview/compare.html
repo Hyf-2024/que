@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>报牌试听 · 雀桌</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c1c2a;color:#eff8f6;font:16px/1.6 system-ui,sans-serif}
+main{max-width:850px;margin:auto;padding:22px 16px}a,h1{color:#f6d68a}
+h1{font-size:25px;margin:14px 0 4px}p{color:#adc4cb;margin:4px 0 16px}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:12px}
+article{padding:15px;background:#163346;border-radius:12px;border:1px solid #284859}
+h2{font-size:17px;margin:0 0 12px}small{color:#76dfcd;margin-left:8px}
+button{font:inherit;background:#224a5c;color:white;border:0;border-radius:8px;min-height:42px;cursor:pointer}
+button:hover,button.active{background:#92e4ca;color:#102d31}
+nav{display:flex;gap:6px}nav button{flex:1;font-size:14px}
+aside{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;padding:10px;background:#0c1c2a}
+aside button{padding:0 18px}output{color:#9be4d0}
+</style>
+<main>
+<a href="/#create">‹ 选择模式</a>
+<h1>报牌试听</h1>
+<p>点播后才会出声。换一段会立即停止上一段，试听不会修改游戏偏好。</p>
+<aside><output aria-live="polite">短句为七万、碰、自摸</output><button id="stop">停止</button></aside>
+<section></section>
+<p>重点对照七万、三筒、七条、东风、白板和动作。原版没有拔北，完整播放共 40 句，其余各 41 句。</p>
+</main>
+<script src="/preview/loader.js"></script>
+<script>
+const {voices,voicePath}=require('miniprogram/utils/feedback.js')
+const {tileName}=require('miniprogram/utils/mahjong.js')
+const statusLine=document.querySelector('output')
+const actions=['吃','碰','杠','立直','胡了','自摸','拔北']
+let active=null
+function stop(){
+  if(active){
+    active.onended=active.onerror=null
+    active.pause()
+    active.removeAttribute('src')
+    active=null
+  }
+  document.querySelector('.active')?.classList.remove('active')
+  statusLine.textContent='已停止'
+}
+function play(button,id,list){
+  stop()
+  button.classList.add('active')
+  let i=0
+  const next=()=>{
+    if(i===list.length){stop();statusLine.textContent='已播完';return}
+    const index=list[i++]
+    const clip=active=new Audio('/miniprogram/'+voicePath(id,index))
+    statusLine.textContent=voices[id]+' · '+(index<34?tileName(index):actions[index-34])
+    clip.onended=()=>{if(active===clip)next()}
+    clip.onerror=()=>{if(active===clip){stop();statusLine.textContent='播放失败，请重新点播'}}
+    clip.play().catch(()=>clip.onerror?.())
+  }
+  next()
+}
+document.querySelector('#stop').onclick=stop
+window.addEventListener('pagehide',stop)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+for(const [id,label] of Object.entries(voices)){
+  const card=document.createElement('article')
+  const title=document.createElement('h2')
+  title.textContent=label
+  if(['lark','jade','pine'].includes(id)){
+    const badge=document.createElement('small')
+    badge.textContent='新增'
+    title.append(badge)
+  }
+  const nav=document.createElement('nav')
+  const all=Array.from({length:id==='classic'?40:41},(_,i)=>i)
+  for(const [name,ids] of [['短句',[6,35,39]],['重点',[6,11,24,27,31,...all.slice(34)]],['完整',all]]){
+    const b=document.createElement('button')
+    b.textContent='▷ '+name
+    b.onclick=()=>play(b,id,ids)
+    nav.append(b)
+  }
+  card.append(title,nav)
+  document.querySelector('section').append(card)
+}
+</script>
+</html>

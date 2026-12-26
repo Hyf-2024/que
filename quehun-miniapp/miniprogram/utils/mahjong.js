@@ -325,6 +325,7 @@ function calcYaku(opts) {
   if (ctx.riichi) add(ctx.doubleRiichi ? '两立直' : '立直', ctx.doubleRiichi ? 2 : 1)
   if (ctx.ippatsu && ctx.riichi) add('一发', 1)
   if (ctx.tsumo && !open) add('门前清自摸和', 1)
+  if (ctx.pact && ctx.tsumo && ctx.riichi) add('岭上契约', 1)
   if (ctx.rinshan) add('岭上开花', 1)
   if (ctx.chankan) add('抢杠', 1)
   if (ctx.houtei && ctx.tsumo) add('海底摸月', 1)

@@ -59,12 +59,13 @@ test('两套新报牌各含 41 条单声道录音，试听不会修改全局开�
       assert.ok(d.length>7000 && d.length<40000 && d.subarray(44).some(x=>x!==0))
     }
     f.audition(id)
-    assert.deepEqual(heard.slice(-3),[7,35,39].map(i=>'voice/'+id+'/'+i+'.wav'))
+    assert.deepEqual(heard.slice(-3),[6,35,39].map(i=>'voice/'+id+'/'+i+'.wav'))
     assert.equal(f.prefs.voice,false)
   }
   f.chooseVoice('deep')
   assert.equal(storage.speaker,'deep')
-  assert.equal(storage.voice,true)
+  assert.equal(storage.voice,false)
+  f.toggle('voice')
   f.report({roomId:'a',log:[]},{roomId:'a',log:[{type:'north',seq:1}]})
   assert.equal(heard.at(-1),'voice/deep/40.wav')
 })

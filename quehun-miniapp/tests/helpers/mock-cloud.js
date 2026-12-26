@@ -16,6 +16,7 @@ function createCloudMock() {
       return {
         limit() { return this },
         orderBy() { return this },
+        count: async () => ({total:match().length}),
         get: async () => ({ data: structuredClone(match()) }),
         update: async ({data}) => {
           const rows = match()
@@ -74,16 +75,20 @@ function createCloudMock() {
   // 清缓存，保证每个 mock 都是全新的云函数模块状态
   delete require.cache[require.resolve(gamePath)]
   const game = require(gamePath)
+  const roomPath=path.join(__dirname,'..','..','cloudfunctions','room','index.js')
+  delete require.cache[require.resolve(roomPath)]
+  const room=require(roomPath)
 
   async function callAs(openid, event) {
     return identity.run(openid, () => game.main(event))
   }
 
   return {
-    docs,
+    docs, simulation:game.simulation,
     seedRoom(roomId, mode, players, settings = {}) {
       docs.set(roomId, { _id: roomId, updatedAt: Date.now(), mode, players, settings, status: 'playing' })
     },
+    callRoomAs:(openid,event)=>identity.run(openid,()=>room.main(event)),
     callAs,
     restore() { Module._load = origLoad }
   }

@@ -65,6 +65,7 @@ function sanitizeSettings(input, mode) {
   const s = defaultSettings(mode)
   if (!input || typeof input !== 'object') return s
   if (mode === 4 && input.washizu === true) s.washizu = true
+  else if (mode === 4 && input.skill === true) s.skill = true
   if (ROUNDS.indexOf(input.rounds) >= 0) s.rounds = input.rounds
   if (POINTS.indexOf(Number(input.initialPoints)) >= 0) s.initialPoints = Number(input.initialPoints)
   if (POINTS.indexOf(Number(input.returnPoints)) >= 0) s.returnPoints = Number(input.returnPoints)
@@ -79,6 +80,13 @@ function sanitizeSettings(input, mode) {
   const hanList = mode === 2 ? MIN_HAN_2P : MIN_HAN
   if (hanList.indexOf(Number(input.minHan)) >= 0) s.minHan = Number(input.minHan)
   if (BUILD_TIMES.indexOf(Number(input.buildTime)) >= 0) s.buildTime = Number(input.buildTime)
+  if(s.skill){
+    s.economy=input.economy==='B'?'B':'A'
+    s.rescue=input.rescue===true
+    s.rounds='south'
+    s.initialPoints=s.economy==='B'?40000:25000
+    s.returnPoints=s.initialPoints+5000
+  }
   return s
 }
 
@@ -257,6 +265,13 @@ async function rematch(event, openid) {
       const data = { roomNo: no, mode: r.mode, settings: r.settings, status: 'waiting', version: 0,
         ownerOpenid: openid, players: [player], roster: r.players.map(p => p.openid),
         createdAt: now, updatedAt: now }
+      // 单人技能桌原班续局，带回人机座位与难度。手牌和技能由新牌局初始化。
+      if(r.settings?.skill && r.players.filter(p=>p.isBot).length===3){
+        data.players.push(...r.players.filter(p=>p.isBot).map((p,i)=>({
+          openid:p.openid,nickname:p.nickname,avatar:'',seat:i+1,isBot:true,
+          difficulty:p.difficulty,ready:true,joinedAt:now
+        })))
+      }
       await tx.collection('rooms').doc(id).set({ data })
       await old.update({ data: { rematchId: id, version: (r.version || 0) + 1 } })
       return ok({ roomId: id, roomNo: no })
