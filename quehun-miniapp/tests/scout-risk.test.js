@@ -16,10 +16,19 @@ function decision({ts,seat=2,jikaze,indicator,rivers,riichi=[],seen,wallCount,re
   return hand[move.tileId].t
 }
 
-test('1340040 第三局：不因单张白的余量在搭子和进张估价中重复变动而改切白',()=>{
-  assert.equal(decision({ts:[3,31,26,1,25,19,2,0,18,11,12,4,13,2],jikaze:0,indicator:21,wallCount:39,
-    rivers:[[0,2,5,2,4,9,5],[29,12,29,4,26,25,3],[14,23,29,11,4,9,28],[29,19,31,18,26,28,30]],
-    seen:[[3,31],[3,22]]}),26)
+test('1340040 第三局：核对进张后舍白有 15 张、舍九索有 7 张，单张白不重复计罚',()=>{
+  const ts=[3,31,26,1,25,19,2,0,18,11,12,4,13,2]
+  const rivers=[[0,2,5,2,4,9,5],[29,12,29,4,26,25,3],[14,23,29,11,4,9,28],[29,19,31,18,26,28,30]]
+  const choose=seen=>decision({ts,jikaze:0,indicator:21,wallCount:39,rivers,seen})
+  const publicTiles=ts.concat(rivers.flat(),21)
+  // 用独立列出的有效牌和四枚上限回算余量。换成未影响进张的北，舍白的优势也仍足够。
+  const left=(draws,known)=>draws.reduce((n,t)=>n+4-publicTiles.concat(known).filter(x=>x===t).length,0)
+  assert.equal(left([18,19,20,24,25,26],[31,22]),15)
+  assert.equal(left([20,25,31],[31,22]),7)
+  assert.equal(left([20,25,31],[30,22]),8)
+  assert.equal(choose([]),26)
+  assert.equal(choose([[3,31],[3,22]]),31)
+  assert.equal(choose([[3,30],[3,22]]),31)
 })
 
 test('910062 第二局：见立直家八索不把七索改为未过筋更多的四索',()=>{

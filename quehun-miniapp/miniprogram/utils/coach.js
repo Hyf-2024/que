@@ -2,6 +2,27 @@
 const M=require('./mahjong')
 const Table=require('./table')
 
+// 现物只对相应对手成立。返回种类数，不能把同一张手牌对两家的安全性相加。
+function safeKinds(me,rivals){
+  if(!rivals.length)return 0
+  return new Set((me.hand||[]).filter(x=>!me.forbidden?.includes(x.t) &&
+    (!me.riichi && !me.magic?.lock || x.id===me.drawnId) &&
+    rivals.every(q=>q.discards.some(d=>d.t===x.t))).map(x=>x.t)).size
+}
+function scoutNote(g,me,t,info,declaring){
+  if(g.meSeat!==me.seat || !g.skills?.marks.length || me.riichi || me.magic?.lock)return ''
+  const threats=g.players.filter(q=>q.seat!==me.seat && q.riichi)
+  if(threats.length && threats.some(q=>g.skills.marks.some(m=>m.target===q.seat))){
+    if(threats.every(q=>q.discards.some(d=>d.t===t)))return '对立直家均为现物'
+    const n=safeKinds(me,threats)
+    return (threats.length>1?'共通':'立直家')+'现物 '+n+' 种'
+  }
+  // 已选立直时的番数不能用来证明默听有役。
+  if(!declaring && info.waits.length && info.left>0 && me.melds.every(m=>m.type==='ankan') &&
+     info.rows.every(r=>!r.left || r.state==='有役'))return '可默听 · 未见 '+info.left+' 张'
+  return ''
+}
+
 function risk(g,me,t){
   const rivals=g.players.filter(p=>p.seat!==me.seat)
   const threats=rivals.filter(p=>p.riichi || p.melds.length>=3)
@@ -63,4 +84,4 @@ function analyze(g,me,discard,riichi){
   }
   return {...info,danger,furiten}
 }
-module.exports={analyze,risk}
+module.exports={analyze,risk,safeKinds,scoutNote}

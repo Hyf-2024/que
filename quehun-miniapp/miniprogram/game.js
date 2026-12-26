@@ -3257,7 +3257,8 @@ function drawSkills(g,me){
     menu.targets.forEach((t,i)=>{
       const why=scout?(!t.slots.length?'已查完':t.scan===0?'追踪已满':''):t.reason
       const p=g.players[t.seat], on=d.target===t.seat
-      const hint=scout?(p.riichi?'立直':p.melds.length>=2?'副露 '+p.melds.length+' 组':t.slots.length+' 张未知'):p.nickname
+      const hint=scout?(p.riichi?(p.seat===g.dealer?'庄家立直':'立直')+' · 现物 '+Coach.safeKinds(me,[p])+' 种':
+        p.melds.length>=2?'副露 '+p.melds.length+' 组':t.slots.length+' 张未知'):p.nickname
       button(x+i*(bw+8),top+gap/2-22,bw,44,names(t.seat)+' · '+(why||hint),!why && !blocked?()=>{
         d.target=t.seat;delete d.slot
       }:null,{bg:on?'#185749':C.card,border:on?C.mint:C.line,fg:why?C.sub:on?C.mint:C.text,size:15})
@@ -3460,8 +3461,11 @@ function drawGameplay() {
     } else {
       if (advice) {
         drawWaits(L,advice,usesLeft)
+        const near=waitInfo.danger.near
+        const adviceNote=selected?Coach.scoutNote(g,me,selected.t,waitInfo,riichiMode):''
+        const clue=near?POS_NAME[posOf(g,near.target)]+' · '+waitInfo.danger.hint:''
         const note=escaping?(selectedTileId===me.drawnId?'打摸牌 · 立即解锁':'留摸牌 · 下巡摸切'):
-          waitInfo.danger.near?POS_NAME[posOf(g,waitInfo.danger.near.target)]+' · '+waitInfo.danger.hint:''
+          [clue,adviceNote].filter(Boolean).join('  ')
         if(note)fitText(note,L.cx,GH-L.th-25,Math.min(210,L.cx-90),14,C.accent,'center','bold')
       } else if(!selected && !drag){
         const active=myTurn||me.options

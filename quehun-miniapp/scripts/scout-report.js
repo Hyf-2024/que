@@ -57,7 +57,17 @@ function paired(a,b,f){
 }
 function stats(groups){
   const rows=groups.flatMap(z=>z.pairs).flat(),n=rows.length
-  const tables=groups.map(z=>z.runs[z.suite==='scoutB'?'Bfull':'Afull'])
+  const tables=groups.map(z=>{
+    const full=z.runs[z.suite==='scoutB'?'Bfull':'Afull']
+    // 配对差正确也不能保证全开列正确，逐座与全开桌的独立累计值复核。
+    for(let seat=0;seat<4;seat++){
+      for(const field of ['net','rank','hands','dealIn','win']){
+        assert.equal(sum(z.pairs.map(row=>row[seat][0][field])),full.seats[seat][field],field)
+      }
+    }
+    assert.equal(full.totals.matches,4*z.n)
+    return full
+  })
   const total=fn=>sum(tables.map(fn))
   const hands=total(x=>x.totals.hands)
   const quantiles=vs=>{
@@ -80,6 +90,36 @@ function stats(groups){
     used+' / '+hands+' · '+pct(used/hands),total(x=>x.skill.scout?.uses||0)
   ]
 }
+// 交叉检验一桌仅一个座位换新版，其余三家仍是基线。与同种子的全旧桌逐座比较。
+function crossReport(z,baseline){
+  assert.equal(z.suite,'scoutCross')
+  assert.equal(baseline.suite,'scoutA')
+  for(const k of ['start','profile','difficulty'])assert.equal(z[k],baseline[k])
+  assert(z.n>0 && z.n<=baseline.n && z.matches===z.n*5 && z.pairs.length===z.n)
+  for(let i=0;i<z.n;i++){
+    const n=Math.min(z.orders[i].length,baseline.orders[i].length)
+    assert(n>0)
+    assert.deepEqual(z.orders[i].slice(0,n),baseline.orders[i].slice(0,n))
+    assert.equal(z.pairs[i].length,4)
+    for(let j=0;j<4;j++){
+      const [trial,old]=z.pairs[i][j]
+      assert.deepEqual(old,baseline.pairs[i][j][0])
+      assert(Number.isFinite(trial.net) && trial.hands>0 && trial.rank>=1 && trial.rank<=4 &&
+        trial.dealIn>=0 && trial.dealIn<=trial.hands)
+    }
+  }
+  const seats=z.pairs.flat()
+  const result={seeds:z.n,pairs:seats.length,matches:z.matches,hands:z.hands,
+    oldLoss:sum(seats.map(([,b])=>loss(b.net))),newLoss:sum(seats.map(([a])=>loss(a.net)))}
+  for(const [k,f] of Object.entries({
+    lossPoints:([a,b])=>100*(loss(a.net)-loss(b.net)),net:diff,rank:([a,b])=>b.rank-a.rank,
+    dealIn:([a,b])=>a.dealIn-b.dealIn
+  })){
+    const {avg,se}=estimate(z.pairs.map(row=>mean(row.map(f))))
+    result[k]={avg,se,interval:se==null?null:[avg-1.96*se,avg+1.96*se]}
+  }
+  return result
+}
 function report(dir,version,groups){
   assert(groups.length && /^[a-zA-Z0-9_-]+$/.test(version))
   const combined=new Map(),seeds=new Set(),out=['# 侦察风险配对复核','',
@@ -89,13 +129,16 @@ function report(dir,version,groups){
     const [a,b]=[0,1].map(i=>sets.map(x=>x[i]))
     const [x,y]=[a,b].map(t=>t.flatMap(z=>z.pairs))
     const n=sum(a.concat(b).map(z=>z.matches)),hands=sum(a.concat(b).map(z=>z.hands))
+    const sums=[x,y].map(rows=>sum(rows.flat().map(diff)))
     out.push('## '+title+' · '+x.length+' 种子 · '+n+' 半庄 · '+hands+' 小局','',
+      '同座配对净差总点（旧 → 新）为 '+sums.join(' → ')+'，各除以 '+(x.length*4)+' 个座位半庄。','',
       '| 指标 | 旧 | 新 | 变化 | 变化区间 |','|---|---:|---:|---:|---:|')
     for(const [name,f,digits] of [
-      ['配对净差 ≤ −12000（%）',p=>100*loss(diff(p)),2],
       ['实际净亏 ≥ 12000（%）',([a])=>100*loss(a.net),2],
+      ['每座净差',diff,0],
+      ['配对净差 ≤ −12000（%）',p=>100*loss(diff(p)),2],
       ['净亏 ≥ 12000 发生率差（百分点）',([a,b])=>100*(loss(a.net)-loss(b.net)),2],
-      ['每座净差',diff,0],['顺位改善',([a,b])=>b.rank-a.rank,3],
+      ['顺位改善',([a,b])=>b.rank-a.rank,3],
       ['末位差（百分点）',([a,b])=>100*((a.rank===4)-(b.rank===4)),2],
       ['放铳次数差 / 半庄',([a,b])=>a.dealIn-b.dealIn,3],
       ['全开每半庄放铳率均值（%）',([a])=>100*a.dealIn/a.hands,2]
@@ -128,5 +171,10 @@ function report(dir,version,groups){
   for(const [suite,sets] of combined)if(sets.length>1)section(suite+' 合计',sets)
   fs.writeFileSync(path.join(dir,'risk-'+version+'.md'),out.join('\n')+'\n')
 }
-if(require.main===module)report(process.argv[2],process.argv[3],process.argv.slice(4))
-module.exports={validate,estimate,paired,loss,diff}
+if(require.main===module){
+  if(process.argv[2]==='--cross'){
+    const read=f=>JSON.parse(fs.readFileSync(f,'utf8'))
+    console.log(JSON.stringify(crossReport(read(process.argv[3]),read(process.argv[4])),null,2))
+  }else report(process.argv[2],process.argv[3],process.argv.slice(4))
+}
+module.exports={validate,estimate,paired,loss,diff,crossReport}

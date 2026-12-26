@@ -1,4 +1,4 @@
-// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash|focus|focusCash|counter|scoutA|scoutB|scoutInfo] [对照代码目录]
+// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash|focus|focusCash|counter|scoutA|scoutB|scoutInfo|scoutCross] [对照代码目录]
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
 // 对照版本使用同一个测量脚本，避免把旧版策略和试验开关带进线上判定。
@@ -12,9 +12,14 @@ restore()
 const ids=['scout','reforge','rollback','pact','lock','rescue']
 const [start,count,profile,file,concurrency,difficulty='normal',suite='standard']=process.argv.slice(2)
 const n=Number(count)
+// 交叉检验只替换一个座位的策略。规则、洗牌与另外三家的决策均使用指定的基线。
+const cross=suite==='scoutCross'
+if(cross)assert(process.argv[9] && root!==require('node:path').resolve(__dirname,'..') && profile==='tuned')
+const challenger=cross?require('../cloudfunctions/game/bot').strategy:null
+let replaced=-1
 const scout=suite==='scoutA'||suite==='scoutB'||suite==='scoutInfo'
 assert(['original','previous','strategy','tuned'].includes(profile) && ['easy','normal'].includes(difficulty) &&
-  (scout || ['standard','cash','focus','focusCash','counter'].includes(suite)) && n>0 && Number.isInteger(+start))
+  (scout || cross || ['standard','cash','focus','focusCash','counter'].includes(suite)) && n>0 && Number.isInteger(+start))
 function random(seed){
   let n=seed>>>0
   return ()=>{
@@ -52,7 +57,7 @@ function add(map,key,obj){
 let track
 const strategy=Bot.strategy
 Bot.strategy=function(p,table){
-  const bot=strategy(p,table)
+  const bot=(cross && p.seat===replaced ? challenger : strategy)(p,table)
   if(!track)return bot
   const decide=bot.skill
   bot.skill=()=>{
@@ -158,11 +163,26 @@ function play(seed,economy,variant,seat,checks){
     if(i===seat)add(out,'focus',row)
   }
   assert.equal(out.totals.net+cost,0)
-  if(scout)for(const p of g.players)assert.equal(out.seats[p.seat].net,p.score-initialPoints)
+  if(scout || cross)for(const p of g.players)assert.equal(out.seats[p.seat].net,p.score-initialPoints)
   return out
 }
+const metrics=x=>({net:x.net,rank:x.rank,dealIn:x.dealIn,hands:x.hands,win:x.win})
+const hashes=checks=>checks.map(row=>require('node:crypto').createHash('sha256').update(row).digest('hex'))
 function sample(seed){
   const checks=[], results={}
+  if(cross){
+    const baseline=play(seed,'A','full',-1,checks)
+    const pairs=[]
+    let hands=baseline.match.hands
+    try{
+      for(replaced=0;replaced<4;replaced++){
+        const trial=play(seed,'A','full',-1,checks)
+        pairs.push([metrics(trial.seats[replaced]),metrics(baseline.seats[replaced])])
+        hands+=trial.match.hands
+      }
+    }finally{replaced=-1}
+    return {pairs,hands,orders:hashes(checks)}
+  }
   const focus=suite.startsWith('focus')
   const economies=scout?[suite==='scoutB'?'B':'A']:suite==='focus'||suite==='counter'?['A']:suite==='standard'?['A','B']:['B']
   for(const economy of economies){
@@ -192,7 +212,7 @@ function sample(seed){
       }
     }
   }
-  return {results,orders:checks.map(row=>require('node:crypto').createHash('sha256').update(row).digest('hex'))}
+  return {results,orders:hashes(checks)}
 }
 function combine(to,from){
   for(const [k,v] of Object.entries(from)){
@@ -204,6 +224,14 @@ function summarize(samples){
   const report={start:+start,n,profile,difficulty,suite,hands:0,matches:0,runs:{}}
   const deltas={}
   report.orders=samples.map(x=>x.orders)
+  if(cross){
+    report.matches=5*n
+    report.hands=samples.reduce((acc,r)=>acc+r.hands,0)
+    report.pairs=samples.map(r=>r.pairs)
+    fs.writeFileSync(file,JSON.stringify(report)+'\n')
+    console.log(file,report.matches,'matches',report.hands,'hands')
+    return
+  }
   report.samples={}
   for(const {results:sample} of samples)for(const [key,group] of Object.entries(sample)){
     const run=report.runs[key]||={}
@@ -225,7 +253,6 @@ function summarize(samples){
   if(scout){
     // 每个种子四对，保留实际净点和同座对照，避免将大额配对负差误读成终局净亏。
     const eco=suite==='scoutB'?'B':'A', key=eco+(suite==='scoutInfo'?'-blind':'-scout')
-    const metrics=x=>({net:x.net,rank:x.rank,dealIn:x.dealIn,hands:x.hands,win:x.win})
     report.pairs=samples.map(({results:r})=>r[key].map(({focus},i)=>[
       metrics(r[eco+'full'].seats[i]),metrics(focus)
     ]))

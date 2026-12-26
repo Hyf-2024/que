@@ -63,6 +63,85 @@ function strategy(p, table) {
     return [t-3,t+3].filter(x=>Math.floor(x/9)===Math.floor(t/9) && !q.river.includes(x)).length
   }
 
+  // 将本座查到的牌放回对应对手的可用牌中，其他家的已知牌仍从余量扣除。
+  function scoutDanger(t,q,held){
+    if(q.river.includes(t))return 0
+    const knownCopies=held.filter(v=>v===t).length
+    const copies=left[t]+knownCopies
+    // 相对危险度用于比较候选，不表示放铳概率。字牌只考虑对子和单骑。
+    const same=copies===0 ? 0 : knownCopies>=2 ? .7 : copies===1 ? .07 : copies===2 ? .23 : .42
+    if(t>=27)return same*(knownCopies?1.6:1)
+    const possible=x=>Math.floor(t/9)===Math.floor(x/9) && (left[x]>0 || held.includes(x))
+    function run(a,b){
+      if(!possible(a)||!possible(b))return 0
+      return held.includes(a)&&held.includes(b)?2:held.includes(a)||held.includes(b)?1.4:1
+    }
+    let value=same*.6+.32*run(t-1,t+1)
+    for(const d of [-1,1]){
+      const edge=t+d*3
+      if(q.river.includes(edge) && Math.floor(edge/9)===Math.floor(t/9))continue
+      value+=run(t+d,t+2*d)*(Math.floor(edge/9)===Math.floor(t/9) ? .66 : .31)
+    }
+    return value
+  }
+
+  // 对已查到的立直家，估算继续推进的收益，薄听和进张很少的一向听更适合收手。
+  function scoutChoice(candidates,hand,melds,plain){
+    const live=watched.filter(w=>w.q.riichi)
+    if(!plain)return
+    if(!live.length){
+      // 一向听比较已扣除私查牌的进张，进张差小时保留原牌形和赤宝。
+      if(threats.length || plain.sh!==1 || closing)return
+      const near=candidates.filter(c=>c.sh===1 && c.base<=plain.base+8 && bonus(c.tile)<=bonus(plain.tile))
+      if(near.length<2)return
+      let best=plain,max=0,baseline=0
+      for(const c of near){
+        const types=M.typesOf(hand.filter(x=>x!==c.tile))
+        const draws=improvements(types,1,melds.length)
+        const worth=draws-(c.base-plain.base)
+        if(c===plain)baseline=draws
+        if(worth>max){max=worth;best=c}
+      }
+      if(max>=baseline+5)return best
+      return
+    }
+    const value=hand.concat(meldTiles(melds)).reduce((n,x)=>n+bonus(x),0)
+    const trailing=table.late && opponents.every(q=>q.score>p.score)
+    const defend=bakaze>0 && lead>=3900
+    const urgency=(defend ? 1.4 : trailing ? .6 : 1)*(closing?1.12:1)
+    const strong=value-bonus(plain.tile)>=2 || jikaze===0
+    const ready=plain.sh===0 && plain.viable && !plain.furiten
+    const push=ready && (plain.outs>=4 || strong)
+    const broad=plain.sh===1 && improvements(M.typesOf(hand.filter(x=>x!==plain.tile)),1,melds.length)>=14
+    // 单位与舍牌估价相同，一向听和两向听之间相差 100。
+    const pressure=push ? 5 : ready ? 18 : plain.sh===1 ? (strong || broad ? 27 : 76) : 120
+    let best,min=Infinity
+    for(const c of candidates){
+      const t=c.tile.t
+      let danger=0
+      for(const q of threats){
+        const info=live.find(w=>w.q===q)
+        danger+=scoutDanger(t,q,info?.held||[])*(q.dealer?1.4:1)
+      }
+      if(bonus(c.tile)>bonus(plain.tile) && danger>0 && !defend)continue
+      const cost=c.attack+urgency*pressure*danger+bonus(c.tile)*8
+      if(cost<min){min=cost;best=c}
+    }
+    return best
+  }
+
+  // 能否直接荣和要逐张验役，剩余可和牌已扣侦察排除的牌。
+  function waitQuietly(best){
+    if(!marks.length || hard || easy || !best.outs)return false
+    const pressured=watched.some(w=>w.q.riichi)
+    // 有役也不必一律默听。末局落后保留追分机会，有充足巡数的好听照常进攻。
+    if(table.late && lead<0)return false
+    const guard=lead>=3900 && (bakaze>0 || best.outs<=3)
+    if(!guard && !(pressured && (best.outs<=3 || closing)))return false
+    const rest=p.hand.filter(x=>x!==best.tile)
+    return best.waits.every(t=>!left[t] || legalWait(rest,p.melds,t))
+  }
+
   // 已有役牌、可食断或染手时才考虑开门。宝牌只能在有役后加番。
   function potential(hand, melds) {
     const tiles = hand.concat(meldTiles(melds))
@@ -94,7 +173,7 @@ function strategy(p, table) {
       if (left[t] && (closed(melds) || legalWait(hand, melds, t))) outs += left[t]
     }
     const viable = waits.length ? outs > 0 : closed(melds) || potential(hand, melds)
-    return {sh, outs, furiten, viable}
+    return {sh, outs, furiten, viable, waits}
   }
 
   // 只数当前可见信息下尚未出现的牌。主要用于接近听牌时的同向听比较。
@@ -145,10 +224,14 @@ function strategy(p, table) {
       const penalty = defense * danger * (v.sh>=2 ? 155 : v.sh===1 ? (hard?68:42) : 12)
       const base = easy ? 30*v.sh + (counts[t]>1?5:0) + (simple(t)?2:0) + (v.viable?0:25)
         : 100*v.sh + keep + penalty - (hard?5:4)*v.outs + (v.furiten?32:0) + (v.viable?0:110)
-      const candidate={...v,base,cost:base+(watched.length?exposure(t):0),tile}
+      const candidate={...v,base,attack:base-penalty,cost:base+(watched.length?exposure(t):0),tile}
       if(!plain || base<plain.base)plain=candidate
       candidates.push(candidate)
       if (!best || candidate.cost < best.cost) best = candidate
+    }
+    if(compareDraws && !hard && !easy && marks.length){
+      const informed=scoutChoice(candidates,hand,melds,plain)
+      if(informed)return informed
     }
     // 一向听时，只在接近的候选间比较侦察实际排除的进张，避免因无关牌改打法。
     if (compareDraws && !hard && !easy && best?.sh===1 && marks.length) {
@@ -205,7 +288,7 @@ function strategy(p, table) {
     if (p.riichi || p.magic?.lock) return {tileId:p.drawnId}
     const best = select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true) || select(p.hand,p.melds,p.forbidden)
     return {tileId:best?.tile.id, riichi:!!best && !p.magic?.forced && closed(p.melds) && p.score>=1000 &&
-      best.outs>0 && !best.furiten && table.wallCount>=4 && !(protect && threats.length && best.outs<4)}
+      best.outs>0 && !best.furiten && table.wallCount>=4 && !(protect && threats.length && best.outs<4) && !waitQuietly(best)}
   }
 
   function call(tile, opts) {
@@ -326,7 +409,9 @@ function strategy(p, table) {
       const used=p.magic.uses.scout||0
       const unknown=targets.filter(q=>q.slots.length && !menu.marks.some(m=>m.target===q.seat))
       const noSafe=q=>q.riichi && !p.hand.some(t=>q.river.includes(t.t))
-      const threat=unknown.find(noSafe) || unknown.find(q=>q.riichi) || unknown.find(q=>q.open>=2)
+      // 先补没有现物的立直家，庄家优先。副露威胁优先查三组以上。
+      const threat=unknown.find(q=>noSafe(q) && q.dealer) || unknown.find(noSafe) ||
+        unknown.find(q=>q.riichi) || unknown.find(q=>q.open>=3) || unknown.find(q=>q.open>=2)
       const target=threat || unknown[0]
       if(!target || used>=2 || used && !target.riichi)return
       // 留下契约或强锁预算。扣点桌只在缺少现物、临近终盘时购买情报。
@@ -337,8 +422,14 @@ function strategy(p, table) {
       }else{
         const leftOver=menu.funds-available('scout').cost
         if(!closing && !defend && leftOver<(reserve?4400:1000))return
-        if(!threat && (used || p.magic.draws<5 || table.wallCount>44 || table.wallCount<12 || leftOver<2000 ||
-          shanten(M.typesOf(p.hand),p.melds.length)!==1))return
+        if(!threat){
+          if(used || table.wallCount<8 || leftOver<2000)return
+          const sh=shanten(M.typesOf(p.hand),p.melds.length)
+          const approach=sh===1 && p.magic.draws>=4 && table.wallCount<=52 && table.wallCount>=12
+          // 临近收局或领先且已听牌时，先核实待牌余量，再决定是否立直。
+          const ready=sh===0 && closed(p.melds) && (lead>=3900 || closing && !table.late)
+          if(!approach && !ready)return
+        }
       }
       return {id:'scout',target:target.seat,slot:target.slots[target.slots.length-1]}
     }
