@@ -36,10 +36,12 @@
 <div id="bar">
   <a class="brand" href="/#skill">技能麻将</a>
   <a href="/#create">建房与规则</a><a href="/?economy=B#skill">扣点桌</a><a href="/?rescue=1#skill">解围桌</a>
+  <a href="/?practice=rescue#skill">解围练习</a>
   <a href="/preview/compare.html" target="_blank" rel="noopener">八套报牌</a>
   <details><summary>更多 ▾</summary><nav>
   <a href="/#home">首页</a><a href="/#skill">五技半庄</a><a href="/#create">建房与规则</a>
   <a href="/?economy=B#skill">扣点桌</a><a href="/?rescue=1#skill">解围桌</a>
+  <a href="/?practice=rescue#skill">解围练习</a>
   <a href="/preview/compare.html" target="_blank" rel="noopener">报牌试听</a>
   <hr>模拟场景
   <a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
@@ -83,9 +85,11 @@ fitPreview()
 const handlers = {}
 let live=location.hash==='#skill'
 const session=crypto.randomUUID()
+const practice=live && new URLSearchParams(location.search).get('practice')==='rescue'?'rescue':''
+if(practice)document.querySelector('.brand').textContent='解围练习'
 const memory=new Map()
 async function localCall(name,data){
-  const res=await fetch('/play',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session,name,data})})
+  const res=await fetch('/play',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session,name,data,practice})})
   if(!res.ok)throw Error('本地牌桌连接失败')
   return res.json()
 }
@@ -97,7 +101,7 @@ async function startSkill(){
   }
   const query=new URLSearchParams(location.search)
   const {roomId}=await room({action:'create',mode:4,profile:{nickname:'我'},
-    settings:{skill:true,economy:query.get('economy'),rescue:query.get('rescue')==='1',thinkTime:30}})
+    settings:{skill:true,economy:query.get('economy'),rescue:!!practice || query.get('rescue')==='1',thinkTime:practice?60:30}})
   for(let seat=1;seat<4;seat++)await room({action:'addBot',roomId,seat})
   app.setRoom(await room({action:'start',roomId}))
   app.enterGame()

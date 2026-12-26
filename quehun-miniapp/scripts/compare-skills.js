@@ -5,7 +5,7 @@ const path=require('node:path')
 const assert=require('node:assert/strict')
 const [dir,...groups]=process.argv.slice(2)
 assert(dir && groups.length)
-const labels={all:'全池',scout:'侦察',blind:'侦察信息',reforge:'重铸',rollback:'回溯',pact:'岭上契约',lock:'强锁',unassisted:'解围'}
+const labels={all:'全池',scout:'侦察',blind:'侦察信息',reforge:'重铸',rollback:'回溯',pact:'岭上契约',lock:'强锁',counterlock:'强锁（开解围）',unassisted:'解围'}
 const sum=xs=>xs.reduce((a,b)=>a+b,0)
 const avg=xs=>sum(xs)/xs.length
 const signed=(v,d=0)=>Number(v.toFixed(d))===0?'0':(v>0?'+':'')+v.toFixed(d)
@@ -66,6 +66,13 @@ function describe(a,b,eco){
   }
   table(['禁用项','旧版净差','本版净差','净差变化','均顺改善','头名变化 pp','末位变化 pp'],gains)
   table(['禁用项','最小净差','第 10 百分位','≤ −12000','≥ +12000','分座均值，座 1 至 4'],extremes)
+  const recovery=[]
+  for(const z of pair)if(z.runs[rescue]){
+    const r=z.runs[rescue], v=r.tail.victim||{}
+    recovery.push([z===a?'旧':'新',r.skill.victim?.uses||0,r.timing.rescue?.atThree||0,
+      v.saved||0,v.instant||0,r.totals.restricted,r.totals.restricted+(v.instant||0),v.three||0])
+  }
+  if(recovery.length)table(['解围桌','被锁','剩三巡时解围','保留摸牌','主动摸切解锁','被迫摸切','含主动摸切','三次均被迫'],recovery)
   const tails=[]
   for(const key of [full,rescue])for(const z of pair){
     const x=z.runs[key]
@@ -79,7 +86,7 @@ function describe(a,b,eco){
   table(['场景','小局','流局率','暗弃张','首摸 / 全部重铸请求','改摸 / 加番','人均半庄消耗','被迫摸切','重复受锁','单局失 ≥8000','受锁局 / 其中失 ≥8000'],tails)
 }
 write('# 同牌序配对明细','',
-  '箭头表示 45dd5e8f → 本轮。机会限定实际进入人机选技时菜单允许发动，和牌、先行杠等没有走到选技的巡次不计。重铸请求含旧策略可能提交的空数组，实际次数按成功扣费统计。','',
+  '箭头表示 old 对照 → new 候选。机会限定实际进入人机选技时菜单允许发动，和牌、先行杠等没有走到选技的巡次不计。重铸请求含旧策略可能提交的空数组，实际次数按成功扣费统计。','',
   '每种子轮换四座，净差为全开与该座禁用的终局净点之差。先平均四座，再按种子估计均值与标准误。净差变化也是同种子配对。侦察信息对照照付费但忽略已知牌。解围对照始终使用解围桌。pp 是百分点。尾部按单座配对展开，分位数按从零计的下取整索引取值。','')
 const merged=[null,null]
 function accumulate(target,from){
@@ -93,11 +100,11 @@ const seeds=new Set()
 for(const group of groups){
   const [a,b]=['old','new'].map(v=>JSON.parse(fs.readFileSync(path.join(dir,group+'-'+v+'.json'),'utf8')))
   const same=check(a,b)
-  if(['test','replicate'].includes(group)){
+  if(['test','replicate','confirm'].includes(group)){
     assert.equal(a.difficulty,'normal')
-    assert.equal(a.suite,'standard')
+    assert(['standard','focus'].includes(a.suite))
     for(let i=a.start;i<a.start+a.n;i++){
-      assert(!seeds.has(i),'两组复测种子重复')
+      assert(!seeds.has(i),'复测种子重复')
       seeds.add(i)
     }
     ;[a,b].forEach((z,i)=>accumulate(merged[i]||={},{n:z.n,runs:z.runs,samples:z.samples}))
@@ -108,7 +115,7 @@ for(const group of groups){
   for(const k of ['A','B'])if(a.runs[k+'full'])describe(a,b,k)
 }
 if(groups.includes('test') && groups.includes('replicate')){
-  write('## 两组独立复测合计 '+seeds.size+' 种子','')
-  for(const eco of ['A','B'])describe(...merged,eco)
+  write('## 独立复测合计 '+seeds.size+' 种子','')
+  for(const eco of ['A','B'])if(merged[0].runs[eco+'full'])describe(...merged,eco)
 }
 fs.writeFileSync(path.join(dir,'paired.md'),line.join('\n')+'\n')

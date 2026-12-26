@@ -8,6 +8,26 @@ const local=createCloudMock()
 local.restore()
 let port=Number(process.env.PORT||8787)
 const types = { '.mp3':'audio/mpeg', '.wav':'audio/wav', '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8' }
+// 只在本地练习桌跳过开局几手。每家摸切、放弃响应，上家第二摸实际发动强锁。
+function startRescuePractice(g,id){
+  const E=local.simulation
+  if(!g?.settings.skill || !g.settings.rescue || g.players[0].openid!==id ||
+    !g.players.slice(1).every(p=>p.isBot) || g.version!==0 || g.discardCount)return
+  for(let i=0;i<8;i++){
+    const p=g.players[g.turn]
+    const lock=p.seat===3 && p.magic.draws===2
+    if(lock && !E.useSkill(g,p,{id:'lock',target:0}))return
+    if(E.applyDiscard(g,p.seat,p.drawnId,false) || g.phase==='end')return
+    if(g.phase==='call'){
+      if(g.callWindow.abortReason)return
+      E.advanceTurn(g)
+    }
+    if(lock){
+      E.maybeAutoAct(g)
+      return E.publicView(g,id)
+    }
+  }
+}
 // 本机单人试玩，身份由独立标签页隔离，拒绝跨站请求。云函数只返回本人视图。
 async function play(req,res){
   if(req.method!=='POST' || req.headers.origin!=='http://'+req.headers.host ||
@@ -20,10 +40,20 @@ async function play(req,res){
     raw+=chunk
     if(raw.length>16384){res.writeHead(413).end();return}
   }
-  const {name,data,session}=JSON.parse(raw)
+  const {name,data,session,practice}=JSON.parse(raw)
   if(!/^[a-f0-9-]{36}$/.test(session) || !['room','game'].includes(name))throw Error()
   const id='local_'+session
+  const fresh=practice==='rescue' && name==='game' && data.action==='init' && !local.docs.has('g_'+data.roomId)
   const result=await (name==='game'?local.callAs:local.callRoomAs)(id,data)
+  if(fresh && !result.code){
+    const key='g_'+data.roomId
+    const g=structuredClone(local.docs.get(key))
+    const view=startRescuePractice(g,id)
+    if(view){
+      local.docs.set(key,g)
+      result.data=view
+    }
+  }
   res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
   res.end(JSON.stringify({result}))
 }

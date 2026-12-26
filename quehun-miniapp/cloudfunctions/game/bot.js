@@ -10,7 +10,7 @@ function strategy(p, table) {
   const {mode, bakaze, jikaze, indicators, fantaan, minHan, opponents, visible} = table
   const left = M.countsOf(visible).map((n,t) => mode === 3 && t > 0 && t < 8 ? 0 : Math.max(0,4-n))
   const easy = p.difficulty==='easy', hard = p.difficulty==='hard'
-  const shanten = hard ? makeShanten() : M.shantenOf
+  const shanten = hard || table.skills?.marks.length && table.omit!=='blind' ? makeShanten() : M.shantenOf
   const closing=table.wallCount<=20
   const lead=p.score-Math.max(...opponents.map(q=>q.score??p.score))
   const protect=hard && table.late && lead>=3900
@@ -124,6 +124,16 @@ function strategy(p, table) {
       candidates.push(candidate)
       if (!best || cost < best.cost) best = candidate
     }
+    // 一向听时，只在接近的候选间比较侦察实际排除的进张，避免因无关牌改打法。
+    if (compareDraws && !hard && !easy && best?.sh===1 && marks.length) {
+      const near=candidates.filter(c=>c.sh===1 && c.cost<=best.cost+8)
+      if(near.length>1)for(const c of near){
+        const types=M.typesOf(hand.filter(x=>x!==c.tile))
+        const lost=marks.filter(m=>shanten(types.concat(m.t),melds.length)<1).length
+        c.cost+=Math.min(8,3*lost)
+        if(c.cost<best.cost)best=c
+      }
+    }
     if (hard && compareDraws && best && best.sh>0 && best.sh<=2) {
       const near=candidates.filter(c=>c.sh===best.sh && c.cost<=best.cost+22)
         .sort((a,b)=>a.cost-b.cost).slice(0,4)
@@ -138,6 +148,18 @@ function strategy(p, table) {
     return best
   }
 
+  // 解围可把最后一次摸切推迟一巡。只有避险、改良听牌或留下有效摸牌时才值得推迟。
+  function escape(){
+    const draw=p.hand.find(x=>x.id===p.drawnId)
+    const forced=evaluate(p.hand.filter(t=>t!==draw),p.melds,draw)
+    const best=select(p.hand,p.melds,[],true)
+    const safer=safe(best.tile.t)>safe(draw.t)
+    const improve=best.viable && (best.sh<forced.sh || best.sh===0 &&
+      !best.furiten && (forced.furiten || best.outs>forced.outs))
+    const keep=best.tile!==draw && (safer || improve || best.sh===forced.sh && bonus(draw)>bonus(best.tile))
+    return {tileId:keep?best.tile.id:p.drawnId,urgent:safer || improve,sh:forced.sh}
+  }
+
   function discard() {
     if (mode===2) {
       if(easy)return {tileId:p.queue[0]?.id}
@@ -147,6 +169,7 @@ function strategy(p, table) {
       const tile = p.queue.slice().sort((a,b)=>danger(a)-danger(b))[0]
       return {tileId:tile?.id}
     }
+    if (p.magic?.escaping)return {tileId:escape().tileId}
     if (p.riichi || p.magic?.lock) return {tileId:p.drawnId}
     const best = select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true) || select(p.hand,p.melds,p.forbidden)
     return {tileId:best?.tile.id, riichi:!!best && !p.magic?.forced && closed(p.melds) && p.score>=1000 &&
@@ -212,10 +235,12 @@ function strategy(p, table) {
     if(!menu.items.some(it=>!it.reason))return
     const cash=table.economy==='B', behind=lead<=-6000
     const pay=(!cash || (p.score>7000 && (behind || table.late && lead<0)))
-    // 解围本巡仍摸切，至少还要有机会再摸一次。已听牌且无威胁时可把资源留给契约。
-    if(available('rescue') && (modern?table.wallCount>=4:!closing) && (!cash || p.score>1200) &&
-       (!modern || threats.length || !M.isTenpai(p.hand.filter(x=>x.id!==p.drawnId),p.melds,mode)))
-      return {id:'rescue'}
+    if(available('rescue') && (!cash || p.score>1200)){
+      const choice=escape()
+      // 尾巡只为当前避险或改善牌形付费。安稳听牌时保留费用。
+      const ready=choice.sh===1 || !cash && choice.sh>1 && p.magic.lock===2
+      if(choice.urgent || table.wallCount>=4 && (threats.length || ready))return {id:'rescue'}
+    }
     if(available('pact') && table.wallCount>=4 && (!cash || pay && menu.remaining>=3 &&
        (!modern || table.wallCount>=16 && table.late)))return {id:'pact'}
     const targets=menu.targets.map(t=>({...t,...opponents.find(o=>o.seat===t.seat)}))
@@ -264,13 +289,30 @@ function strategy(p, table) {
           return {id:'reforge',ids:junk.slice(0,n).map(t=>t.id)}
       }
     }
-    // 优先查尚未侦察的威胁家。已查到的牌只用于估计，不当作现物。
-    const dangerous=targets.filter(q=>q.slots.length && (q.riichi || q.open>=2 || !modern && closing))
+    if(modern){
+      if(!available('scout') || p.riichi || p.magic.lock || table.wallCount<2)return
+      const used=p.magic.uses.scout||0
+      const unknown=targets.filter(q=>q.slots.length && !menu.marks.some(m=>m.target===q.seat))
+      const threat=unknown.find(q=>q.riichi) || unknown.find(q=>q.open>=2)
+      const target=threat || unknown[0]
+      if(!target || used>=2 || used && !target.riichi)return
+      // 留下契约或强锁预算。扣点桌只在缺少现物、临近终盘时购买情报。
+      const defend=target.riichi && !p.hand.some(t=>target.river.includes(t.t))
+      if(cash){
+        if(!defend || !closing || p.score<=2000 || used)return
+      }else{
+        const leftOver=menu.funds-available('scout').cost
+        if(!closing && !defend && leftOver<(reserve?4400:1000))return
+        if(!threat && (used || p.magic.draws<4 || table.wallCount<12 || leftOver<2000 ||
+          shanten(M.typesOf(p.hand),p.melds.length)!==1))return
+      }
+      return {id:'scout',target:target.seat,slot:target.slots[target.slots.length-1]}
+    }
+    // 仅旧版回放使用历史策略。
+    const dangerous=targets.filter(q=>q.slots.length && (q.riichi || q.open>=2 || closing))
     const scout=dangerous.find(q=>q.riichi && !menu.marks.some(m=>m.target===q.seat)) || dangerous[0]
-    if(available('scout') && scout && (!cash || behind && table.late && scout.riichi && p.score>12000 && (!modern || threats.length>=2)) &&
-       !p.riichi && !p.magic.lock &&
-       (!p.magic.uses.scout || threats.length && p.magic.uses.scout<2 &&
-         (!modern || menu.funds>=available('scout').cost+1000 || closing)))
+    if(available('scout') && scout && (!cash || behind && table.late && scout.riichi && p.score>12000) &&
+       !p.riichi && !p.magic.lock && (!p.magic.uses.scout || threats.length && p.magic.uses.scout<2))
       return {id:'scout',target:scout.seat,slot:scout.slots[scout.slots.length-1]}
   }
   return {call,discard,kan,skill}

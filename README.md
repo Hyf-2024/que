@@ -2,6 +2,8 @@
 
 **本地五技半庄**　Windows 双击 [play-skill.cmd](play-skill.cmd) 即可与三名人机打「技能麻将」，需 Node.js 20+。也可启动下方预览服务，点 [技能麻将 · 人机实战](http://127.0.0.1:8787/#skill)。[五项技能、经济对照与语音试听](docs/skill-mahjong.md)。
 
+**体验侦察和解围**　在五技桌点「技能 → 侦察」，选对手和起点，确认前会亮出将查的位置。想马上练习脱困，点预览页「更多 → 解围练习」，或在默认端口打开[解围练习桌](http://127.0.0.1:8787/?practice=rescue#skill)。点「解围」确认后，打新摸的牌立即解除，打其他牌则保留新牌、下巡摸切。正常对局的解围默认关闭。
+
 支持技能麻将、双人十七步、三人麻将、四人日麻和四人瓦西子麻将。一个人也能开桌。房主点击等待室的「＋ 添加人机」，为每个空位分别选择简单、普通或困难。想和朋友一起玩，可以先邀请好友，再让人机补位。
 
 [下载源码 ZIP](https://github.com/Hyf-2024/que/archive/refs/heads/Hyf-2024/que-skill-mahjong.zip) · [逐次更新记录](CHANGELOG.md) · [玩法与部署说明](quehun-miniapp/README.md) · [自动测试](https://github.com/Hyf-2024/que/actions/workflows/ci.yml)

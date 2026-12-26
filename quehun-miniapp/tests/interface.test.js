@@ -520,3 +520,46 @@ test('最小横屏、标准手机和桌面都给两侧三排牌河留出完整�
     assert(run('handRects.length===14 && handRects.every(r=>r.x>=0 && r.x+r.w<=GW && r.y+r.h<=GH)'))
   }
 })
+
+test('小屏侦察预览回绕、取消不提交，解围前后按真实锁定状态显示舍牌后果',()=>{
+  const {run,tap,texts}=launch(4,'play')
+  run(`
+    g.settings.skill=true
+    g.players.forEach(p=>p.magic={lock:0,pact:0})
+    g.skills={marks:[],funds:6500,budget:6500,duration:3,items:[
+      {id:'scout',name:'侦察',reason:'',cost:700,left:null},
+      {id:'rescue',name:'解围',reason:'未受锁',cost:1000,left:1}
+    ],targets:[{seat:1,scan:2,slots:[0,1,2]}]}
+    g.players[1].handCount=3
+    globalThis.sent=[]
+    gameAction=data=>{sent.push(data)}
+    render()
+  `)
+  assert(texts.some(s=>s.startsWith('技力 65')),texts.slice(-20).join('|'))
+  assert(!texts.includes('解围选牌 ›'))
+  const hit=expr=>{
+    const r=run(expr)
+    tap(r.x+r.w/2,r.y+r.h/2)
+  }
+  run('openSkills();render()')
+  hit('regions[1]')
+  hit('regions[1]')
+  hit('regions[4]')
+  assert(texts.some(s=>String(s).includes('查第 3、1 张')))
+  hit('regions.at(-2)')
+  assert.equal(run('skillDraft'),null)
+  hit('regions[0]')
+  run("g.players[0].magic.lock=3;g.skills.items[1].reason='';render()")
+  assert(texts.some(s=>s.startsWith('强锁 · 3')))
+  hit("regions.find(r=>r.onClick.toString().includes('rescue'))")
+  assert.equal(run('skillDraft.id'),'rescue')
+  hit('regions.at(-2)')
+  hit('regions[0]')
+  assert.equal(run('sent.length'),0)
+  run("g.skills.escaping=true;g.players[0].magic.lock=1;render()")
+  assert(texts.includes('解围选牌 ›'))
+  hit('handRects.find(r=>r.id!==g.players[0].drawnId)')
+  assert(texts.includes('留摸牌 · 下巡摸切'))
+  hit('handRects.find(r=>r.id===g.players[0].drawnId)')
+  assert(texts.includes('打摸牌 · 立即解锁'))
+})

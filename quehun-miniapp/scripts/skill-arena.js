@@ -1,4 +1,4 @@
-// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash] [对照代码目录]
+// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash|focus|focusCash|counter] [对照代码目录]
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
 // 对照版本使用同一个测量脚本，避免把旧版策略和试验开关带进线上判定。
@@ -12,7 +12,7 @@ restore()
 const ids=['scout','reforge','rollback','pact','lock','rescue']
 const [start,count,profile,file,concurrency,difficulty='normal',suite='standard']=process.argv.slice(2)
 const n=Number(count)
-assert(['original','previous','strategy','tuned'].includes(profile) && ['easy','normal'].includes(difficulty) && ['standard','cash'].includes(suite) && n>0 && Number.isInteger(+start))
+assert(['original','previous','strategy','tuned'].includes(profile) && ['easy','normal'].includes(difficulty) && ['standard','cash','focus','focusCash','counter'].includes(suite) && n>0 && Number.isInteger(+start))
 function random(seed){
   let n=seed>>>0
   return ()=>{
@@ -64,6 +64,11 @@ Bot.strategy=function(p,table){
     if(move){
       assert(seen[p.seat].has(move.id))
       add(out.timing,move.id,{first:+(p.magic.draws===1),second:+(p.magic.draws===2),uses:1})
+      if(move.id==='scout'){
+        const q=table.opponents.find(o=>o.seat===move.target)
+        add(out.timing,'scout',{riichi:+q.riichi,open:+(q.open>=2),early:+(table.wallCount>36)})
+      }
+      if(move.id==='rescue')add(out.timing,'rescue',{atThree:+(p.magic.lock===3)})
       if(move.id==='reforge'){
         const sh=M.shantenOf(M.typesOf(p.hand),p.melds.length)
         add(out.timing,'sh'+sh,{uses:1,tiles:move.ids.length})
@@ -73,14 +78,15 @@ Bot.strategy=function(p,table){
   }
   return bot
 }
+const rescueOn=variant=>['rescue','unassisted','counterlock'].includes(variant)
 function play(seed,economy,variant,seat,checks){
   const initialPoints=economy==='A'?25000:40000
   const g={version:0,status:'playing',mode:4,minHan:0,dealer:seed%4,firstDealer:seed%4,log:[],
-    settings:{...defaultsFor(4),skill:true,uniformTurns:false,economy,rescue:['rescue','unassisted'].includes(variant),
+    settings:{...defaultsFor(4),skill:true,uniformTurns:false,economy,rescue:rescueOn(variant),
       initialPoints,returnPoints:initialPoints+5000,rounds:'south',original:profile==='original',previous:['previous','strategy'].includes(profile),legacyBot:profile==='previous'},
     round:{kyoku:0,bakaze:0,honba:0,riichiSticks:0},
     players:[0,1,2,3].map(i=>({...E.newPlayer({isBot:true,openid:String(i)},i,initialPoints),
-      difficulty,omit:variant==='off'?'all':seat===i?(variant==='unassisted'?'rescue':variant):''}))}
+      difficulty,omit:variant==='off'?'all':seat===i?(variant==='unassisted'?'rescue':variant==='counterlock'?'lock':variant):''}))}
   const out={match:{matches:1,hands:0},seats:{},skill:{},focus:{},totals:{},byRank:{},bySeat:{}}
   const users=Array.from({length:4},()=>new Set())
   const observe=['full','rescue'].includes(variant)
@@ -119,7 +125,8 @@ function play(seed,economy,variant,seat,checks){
           draw,spent:m.spent,restricted:m.restricted,used:Object.values(m.uses).reduce((a,b)=>a+b,0)}
         if(observe){
           add(out.tail,'all',{loss8000:+(row.net<=-8000),bottom:+(before[i]<=Math.max(...before)-12000),repeat:+(m.victim>1)})
-          if(m.victim)add(out.tail,'victim',{loss8000:+(row.net<=-8000),bottom:+(before[i]<=Math.max(...before)-12000)})
+          if(m.victim)add(out.tail,'victim',{loss8000:+(row.net<=-8000),bottom:+(before[i]<=Math.max(...before)-12000),
+            saved:m.saved||0,instant:m.released||0,three:+(m.restricted>=3),zero:+(!m.restricted)})
         }
         add(out.seats,i,row)
         add(out,'totals',row)
@@ -153,12 +160,13 @@ function play(seed,economy,variant,seat,checks){
 }
 function sample(seed){
   const checks=[], results={}
-  for(const economy of suite==='cash'?['B']:['A','B']){
-    const detailed=economy==='A'||suite==='cash'
+  const focus=suite.startsWith('focus')
+  for(const economy of suite==='focus'||suite==='counter'?['A']:suite==='standard'?['A','B']:['B']){
+    const detailed=economy==='A'||suite==='cash'||focus
     const tables=detailed?['off','full','rescue']:['off','full']
     for(const variant of tables)results[economy+variant]=play(seed,economy,variant,-1,checks)
-    const omissions=['all']
-    if(detailed){
+    const omissions=suite==='counter'?['lock','counterlock']:focus?['scout','blind','unassisted']:['all']
+    if(detailed && !focus && suite!=='counter'){
       omissions.push(...ids.slice(0,5),'unassisted')
       if(profile!=='previous')omissions.push('blind')
     }
@@ -167,10 +175,11 @@ function sample(seed){
       results[key]=[]
       for(let seat=0;seat<4;seat++){
         const r=play(seed,economy,variant,seat,checks)
-        const base=results[economy+(variant==='unassisted'?'rescue':'full')].seats[seat]
+        const base=results[economy+(rescueOn(variant)?'rescue':'full')].seats[seat]
         const f=r.focus
         const net=base.net-f.net
         r.paired={net,rank:f.rank-base.rank,first:base.first-f.first,last:+(base.rank===4)-Number(f.rank===4),
+          restricted:base.restricted-f.restricted,dealIn:base.dealIn-f.dealIn,win:base.win-f.win,
           loss12000:+(net<=-12000),gain12000:+(net>=12000)}
         r.perSeat={[seat]:r.paired}
         results[key].push(r)

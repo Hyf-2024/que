@@ -727,7 +727,11 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   const isMyTurn = g.phase === 'play' && g.turn === seat
   if (!isMyTurn) return '还没轮到你打牌'
 
-  if(Skills.locked(me) && (wantRiichi || tileId!==me.drawnId))return '强锁中只能摸切，不能立直'
+  const tsumogiri=tileId===me.drawnId
+  if(Skills.locked(me)){
+    if(wantRiichi)return '强锁中不能立直'
+    if(!me.magic.escaping && !tsumogiri)return '强锁中只能摸切'
+  }
   if(me.magic?.forced && wantRiichi)return '换牌后请正常切牌'
   let tile
   if (g.mode === 2) {
@@ -764,10 +768,11 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   if (!me.riichi) {
     me.ippatsu = false
     const waits = M.legalWaits(me.hand,me.melds,g.mode)
-    if(me.magic)Skills.discarded(g,me,waits)
+    if(me.magic)Skills.discarded(g,me,waits,tsumogiri)
     me.furiten = me.discards.some(d => waits.indexOf(d.t) >= 0)
   } else {
     const waits = M.legalWaits(me.hand,me.melds,g.mode)
+    if(me.magic)Skills.prune(g,me)
     if (me.discards.some(d => waits.indexOf(d.t) >= 0)) me.furiten = true
   }
   g.players.forEach(p=>{p.noWin=''})
