@@ -22,20 +22,45 @@ function strategy(p, table) {
   const ownRiver = new Set(p.discards.map(d => d.t))
   const safe = t => threats.filter(q => q.river.includes(t)).length
 
-  // 侦察只说明这一张牌仍在目标手里，不能当作安全牌或推断整手牌。
   const modern=table.skills && !table.legacyBot
   const marks=modern && table.omit!=='blind' ? table.skills.marks : []
+  const known=marks.length?M.countsOf(marks.map(m=>m.t)):null
+  // 搭子估价用公开余量。已查牌在听牌和一向听处单独扣除，避免再罚一次。
+  const shapeLeft=marks.length?left.map((n,t)=>n+known[t]):left
+  const watched=marks.length?opponents.filter(q=>q.riichi || q.open>=2).map(q=>({
+    q,held:marks.filter(m=>m.target===q.seat).map(m=>m.t)
+  })).filter(x=>x.held.length):[]
   function exposure(t){
-    let extra=0
-    for(const mark of marks){
-      const q=opponents.find(o=>o.seat===mark.target)
-      if(!q || q.river.includes(t) || !(q.riichi || q.open>=2))continue
-      const distance=Math.abs(t-mark.t)
-      if(!distance)extra+=left[t]===0?0:3
-      else if(t<27 && Math.floor(t/9)===Math.floor(mark.t/9) && distance<=2)
-        extra+=distance===1?6:4
+    let hint=0
+    for(const {q,held} of watched){
+      if(q.river.includes(t))continue
+      if(held.filter(x=>x===t).length>=2)hint=Math.max(hint,3)
+      if(t>=27){
+        if(q.riichi && held.includes(t))hint=Math.max(hint,3)
+        continue
+      }
+      const adjacent=x=>Math.floor(x/9)===Math.floor(t/9) && held.includes(x)
+      if(adjacent(t-1) && (adjacent(t-2) || adjacent(t+1)) || adjacent(t+1) && adjacent(t+2))return 4
+      // 未见另一张搭子时只微调立直威胁。对手已舍两面另一端时不作两面推测。
+      if(!q.riichi)continue
+      const possible=x=>Math.floor(x/9)===Math.floor(t/9) && left[x]>0
+      for(const d of [-1,1]){
+        const edge=t+3*d
+        const twoSided=Math.floor(edge/9)===Math.floor(t/9)
+        const line=!twoSided || !q.river.includes(edge)
+        if(adjacent(t+d) && possible(t+2*d) && line)hint=Math.max(hint,twoSided?4:1)
+        else if((adjacent(t+d) && possible(t-d)) || (adjacent(t+2*d) && possible(t+d) && line))
+          hint=Math.max(hint,1)
+      }
     }
-    return extra
+    return hint
+  }
+
+  // 不能为了避开侦察近张，反而交给立直家更多未过筋的两面机会。
+  function lines(t,q){
+    if(q.river.includes(t))return -1
+    if(t>=27)return 1
+    return [t-3,t+3].filter(x=>Math.floor(x/9)===Math.floor(t/9) && !q.river.includes(x)).length
   }
 
   // 已有役牌、可食断或染手时才考虑开门。宝牌只能在有役后加番。
@@ -98,7 +123,7 @@ function strategy(p, table) {
   function select(hand, melds, avoid=[], compareDraws=false) {
     const counts = M.countsOf(hand)
     const seen = new Set(), candidates=[]
-    let best
+    let best,plain
     for (const tile of hand) {
       const t=tile.t, key=t*2+Number(!!tile.red)
       if (seen.has(key) || avoid.includes(t)) continue
@@ -107,30 +132,35 @@ function strategy(p, table) {
       const v = evaluate(rest, melds, tile)
       // 同向听优先活听、保留红五和宝牌，以及仍有进张的搭子。
       let keep = bonus(tile)*9 + (counts[t]>1 ? 5 : 0)
-      if (honors.includes(t)) keep += left[t] >= 2 ? 3 : 0
+      if (honors.includes(t)) keep += shapeLeft[t] >= 2 ? 3 : 0
       if (t<27) for (const k of [-2,-1,1,2]) {
         const u=t+k
         if (Math.floor(u/9)!==Math.floor(t/9) || !counts[u]) continue
         const gap=k/2
-        if (Math.abs(k)===2) keep += left[t+gap] * 0.5
-        else keep += [t-k,u+k].reduce((n,x) => n+(Math.floor(x/9)===Math.floor(t/9)?left[x]:0),0)*0.65
+        if (Math.abs(k)===2) keep += shapeLeft[t+gap] * 0.5
+        else keep += [t-k,u+k].reduce((n,x) => n+(Math.floor(x/9)===Math.floor(t/9)?shapeLeft[x]:0),0)*0.65
       }
       const danger = hard ? risk(t) : threats.length-safe(t)
       const defense=hard?(protect?1.8:chase ? .65 : 1)*(closing?1.3:1):1
       const penalty = defense * danger * (v.sh>=2 ? 155 : v.sh===1 ? (hard?68:42) : 12)
-      const cost = (easy ? 30*v.sh + (counts[t]>1?5:0) + (simple(t)?2:0) + (v.viable?0:25)
-        : 100*v.sh + keep + penalty - (hard?5:4)*v.outs + (v.furiten?32:0) + (v.viable?0:110)) + (marks.length ? exposure(t) : 0)
-      const candidate={...v,cost,tile}
+      const base = easy ? 30*v.sh + (counts[t]>1?5:0) + (simple(t)?2:0) + (v.viable?0:25)
+        : 100*v.sh + keep + penalty - (hard?5:4)*v.outs + (v.furiten?32:0) + (v.viable?0:110)
+      const candidate={...v,base,cost:base+(watched.length?exposure(t):0),tile}
+      if(!plain || base<plain.base)plain=candidate
       candidates.push(candidate)
-      if (!best || cost < best.cost) best = candidate
+      if (!best || candidate.cost < best.cost) best = candidate
     }
     // 一向听时，只在接近的候选间比较侦察实际排除的进张，避免因无关牌改打法。
     if (compareDraws && !hard && !easy && best?.sh===1 && marks.length) {
       const near=candidates.filter(c=>c.sh===1 && c.cost<=best.cost+8)
       if(near.length>1)for(const c of near){
         const types=M.typesOf(hand.filter(x=>x!==c.tile))
-        const lost=marks.filter(m=>shanten(types.concat(m.t),melds.length)<1).length
-        c.cost+=Math.min(8,3*lost)
+        let lost=0
+        for(const {t} of marks){
+          if(left[t]>1 && known[t]<2)continue
+          if(shanten(types.concat(t),melds.length)<1)lost+=left[t]===0 || known[t]>=2?3:1
+        }
+        c.cost+=Math.min(6,lost)
         if(c.cost<best.cost)best=c
       }
     }
@@ -145,6 +175,8 @@ function strategy(p, table) {
         }
       }
     }
+    if(watched.length && !hard && best!==plain && best.sh>=plain.sh && threats.some(q=>
+      q.riichi && lines(best.tile.t,q)>lines(plain.tile.t,q)))return plain
     return best
   }
 
@@ -293,17 +325,19 @@ function strategy(p, table) {
       if(!available('scout') || p.riichi || p.magic.lock || table.wallCount<2)return
       const used=p.magic.uses.scout||0
       const unknown=targets.filter(q=>q.slots.length && !menu.marks.some(m=>m.target===q.seat))
-      const threat=unknown.find(q=>q.riichi) || unknown.find(q=>q.open>=2)
+      const noSafe=q=>q.riichi && !p.hand.some(t=>q.river.includes(t.t))
+      const threat=unknown.find(noSafe) || unknown.find(q=>q.riichi) || unknown.find(q=>q.open>=2)
       const target=threat || unknown[0]
       if(!target || used>=2 || used && !target.riichi)return
       // 留下契约或强锁预算。扣点桌只在缺少现物、临近终盘时购买情报。
-      const defend=target.riichi && !p.hand.some(t=>target.river.includes(t.t))
+      const defend=noSafe(target)
+      if(used && !defend)return
       if(cash){
         if(!defend || !closing || p.score<=2000 || used)return
       }else{
         const leftOver=menu.funds-available('scout').cost
         if(!closing && !defend && leftOver<(reserve?4400:1000))return
-        if(!threat && (used || p.magic.draws<4 || table.wallCount<12 || leftOver<2000 ||
+        if(!threat && (used || p.magic.draws<5 || table.wallCount>44 || table.wallCount<12 || leftOver<2000 ||
           shanten(M.typesOf(p.hand),p.melds.length)!==1))return
       }
       return {id:'scout',target:target.seat,slot:target.slots[target.slots.length-1]}

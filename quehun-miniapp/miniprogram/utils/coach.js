@@ -10,13 +10,24 @@ function risk(g,me,t){
   const mark=!threats.length?'无明显威胁':!risky.length?'对威胁家为现物':
     risky.some(p=>p.riichi && t<27 && t%9>0 && t%9<8)?'较危险':'留意放铳'
   if(g.meSeat===me.seat && g.skills?.marks.length){
-    // 舍牌的现物属性优先。侦察只表明对方持有邻张，不能据此断言听牌。
-    const near=g.skills.marks.find(m=>{
-      const q=rivals.find(p=>p.seat===m.target)
-      return q && (q.riichi || q.melds.length>=2) && !q.discards.some(d=>d.t===t) &&
-        (m.t===t || t<27 && Math.floor(m.t/9)===Math.floor(t/9) && Math.abs(m.t-t)<=2)
-    })
-    if(near)return {exposed,mark:'留意侦察'+(near.t===t?'同牌':'近张'),near}
+    // 侦察线索单独显示，不能覆盖公开风险。现物只对相应对手成立。
+    let clue
+    for(const q of rivals){
+      if(!(q.riichi || q.melds.length>=2) || q.discards.some(d=>d.t===t))continue
+      const related=g.skills.marks.filter(m=>m.target===q.seat && (t===m.t ||
+        t<27 && Math.floor(t/9)===Math.floor(m.t/9) && Math.abs(m.t-t)<=2))
+      if(!related.length)continue
+      const pair=related.filter(m=>m.t===t).length>=2
+      const has=i=>related.some(m=>m.t===t+i)
+      const run=has(-1) && (has(-2)||has(1)) || has(1) && has(2)
+      const priority=2*Number(!!q.riichi)+Number(pair||run)
+      if(!clue || priority>clue.priority){
+        const near=related.find(m=>run?m.t!==t:m.t===t)||related[0]
+        const hint=run?'两张可搭':pair?'同牌两张':near.t===t?'同牌仅供参考':'近张仅供参考'
+        clue={near,hint,priority}
+      }
+    }
+    if(clue)return {exposed,mark,near:clue.near,hint:clue.hint}
   }
   return {exposed,mark}
 }

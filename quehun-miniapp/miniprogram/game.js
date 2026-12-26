@@ -3138,7 +3138,7 @@ function drawCoach(g){
   drawText(win?'听牌估算':'有效进张',80,24,17,C.accent,'left','bold')
   const danger=waitInfo.danger
   const summary=(win?'听牌':waitInfo.sh+' 向听')+' · '+rows.length+' 种 / 未见 '+waitInfo.left+' 张'
-  const scout=danger.near?' · '+POS_NAME[posOf(g,danger.near.target)]+'持有'+tileName(danger.near.t):
+  const scout=danger.near?' · '+POS_NAME[posOf(g,danger.near.target)]+'持有'+tileName(danger.near.t)+' · '+danger.hint:
     g.skills?.marks.length?' · 已扣除侦察牌':''
   fitText(summary+'    舍牌风险估计 · '+danger.mark+scout+(g.settings.washizu?' · 对手亮出同牌 '+danger.exposed+' 张':''),18,63,GW-36,14,C.text,'left')
   const n=win?Math.max(3,Math.floor((GH-133)/41)):14
@@ -3461,7 +3461,7 @@ function drawGameplay() {
       if (advice) {
         drawWaits(L,advice,usesLeft)
         const note=escaping?(selectedTileId===me.drawnId?'打摸牌 · 立即解锁':'留摸牌 · 下巡摸切'):
-          waitInfo.danger.near?waitInfo.danger.mark:''
+          waitInfo.danger.near?POS_NAME[posOf(g,waitInfo.danger.near.target)]+' · '+waitInfo.danger.hint:''
         if(note)fitText(note,L.cx,GH-L.th-25,Math.min(210,L.cx-90),14,C.accent,'center','bold')
       } else if(!selected && !drag){
         const active=myTurn||me.options

@@ -1,4 +1,4 @@
-// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash|focus|focusCash|counter] [对照代码目录]
+// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash|focus|focusCash|counter|scoutA|scoutB|scoutInfo] [对照代码目录]
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
 // 对照版本使用同一个测量脚本，避免把旧版策略和试验开关带进线上判定。
@@ -12,7 +12,9 @@ restore()
 const ids=['scout','reforge','rollback','pact','lock','rescue']
 const [start,count,profile,file,concurrency,difficulty='normal',suite='standard']=process.argv.slice(2)
 const n=Number(count)
-assert(['original','previous','strategy','tuned'].includes(profile) && ['easy','normal'].includes(difficulty) && ['standard','cash','focus','focusCash','counter'].includes(suite) && n>0 && Number.isInteger(+start))
+const scout=suite==='scoutA'||suite==='scoutB'||suite==='scoutInfo'
+assert(['original','previous','strategy','tuned'].includes(profile) && ['easy','normal'].includes(difficulty) &&
+  (scout || ['standard','cash','focus','focusCash','counter'].includes(suite)) && n>0 && Number.isInteger(+start))
 function random(seed){
   let n=seed>>>0
   return ()=>{
@@ -156,17 +158,21 @@ function play(seed,economy,variant,seat,checks){
     if(i===seat)add(out,'focus',row)
   }
   assert.equal(out.totals.net+cost,0)
+  if(scout)for(const p of g.players)assert.equal(out.seats[p.seat].net,p.score-initialPoints)
   return out
 }
 function sample(seed){
   const checks=[], results={}
   const focus=suite.startsWith('focus')
-  for(const economy of suite==='focus'||suite==='counter'?['A']:suite==='standard'?['A','B']:['B']){
+  const economies=scout?[suite==='scoutB'?'B':'A']:suite==='focus'||suite==='counter'?['A']:suite==='standard'?['A','B']:['B']
+  for(const economy of economies){
     const detailed=economy==='A'||suite==='cash'||focus
-    const tables=detailed?['off','full','rescue']:['off','full']
+    const tables=scout?['full']:detailed?['off','full','rescue']:['off','full']
     for(const variant of tables)results[economy+variant]=play(seed,economy,variant,-1,checks)
-    const omissions=suite==='counter'?['lock','counterlock']:focus?['scout','blind','unassisted']:['all']
-    if(detailed && !focus && suite!=='counter'){
+    // 专项沿用原配对裁定，仅跳过与本次估计无关的对照桌。
+    const omissions=scout?[suite==='scoutInfo'?'blind':'scout']:
+      suite==='counter'?['lock','counterlock']:focus?['scout','blind','unassisted']:['all']
+    if(!scout && detailed && !focus && suite!=='counter'){
       omissions.push(...ids.slice(0,5),'unassisted')
       if(profile!=='previous')omissions.push('blind')
     }
@@ -216,7 +222,15 @@ function summarize(samples){
     const mean=report.runs[key].paired.net/(4*n)
     report.runs[key].paired.seedSE=Math.sqrt(values.reduce((s,x)=>s+(x-mean)**2,0)/(n*Math.max(1,n-1)))
   }
-  fs.writeFileSync(file,JSON.stringify(report,null,2)+'\n')
+  if(scout){
+    // 每个种子四对，保留实际净点和同座对照，避免将大额配对负差误读成终局净亏。
+    const eco=suite==='scoutB'?'B':'A', key=eco+(suite==='scoutInfo'?'-blind':'-scout')
+    const metrics=x=>({net:x.net,rank:x.rank,dealIn:x.dealIn,hands:x.hands,win:x.win})
+    report.pairs=samples.map(({results:r})=>r[key].map(({focus},i)=>[
+      metrics(r[eco+'full'].seats[i]),metrics(focus)
+    ]))
+  }
+  fs.writeFileSync(file,JSON.stringify(report,null,scout?0:2)+'\n')
   console.log(file,report.matches,'matches',report.hands,'hands')
 }
 if(process.send){
