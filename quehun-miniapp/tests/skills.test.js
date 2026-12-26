@@ -319,3 +319,84 @@ test('侦察反馈用于防守，手里的一万不等于可放心打出相邻�
   assert.equal(choose([mark]),4)
   assert.equal(choose([mark],[1]),2)
 })
+
+test('独立技力下重铸和回溯互斥，余量不足显示差额，实扣与门槛一致',async t=>{
+  const {g,p,E}=await setup(t)
+  const reason=id=>Skills.menu(g,p).items.find(x=>x.id===id).reason
+  assert.equal(reason('rollback'),'无可换河牌')
+  assert.equal(reason('pact'),'需先立直')
+  assert.equal(reason('lock'),'第 2 次摸牌起')
+  p.discards=[{id:150,t:21}]
+  assert(E.useSkill(g,p,{id:'reforge',ids:[p.drawnId]}))
+  assert.equal(p.magic.energy,2900)
+  assert.equal(reason('scout'),'本巡已发动')
+  assert(!E.applyDiscard(g,p.seat,p.hand[0].id,false))
+  p.hand.push(Skills.draw(g,p))
+  p.drawnId=p.hand.at(-1).id
+  g.turn=p.seat;g.phase='play'
+  assert.equal(reason('rollback'),'还差 100')
+  assert(!E.useSkill(g,p,{id:'rollback',tileId:p.drawnId,river:0}))
+  assert.equal(p.magic.spent,3600)
+  p.riichi=true
+  assert.equal(reason('rollback'),'已立直')
+  assert(E.useSkill(g,p,{id:'pact'}))
+  assert.equal(p.magic.energy,1900)
+})
+
+test('解围后同一人本局免受第二次强锁，另一人可选，换局清除保护',async t=>{
+  const {g,p,q,E}=await setup(t,roster,{rescue:true})
+  p.magic.draws=2
+  assert(E.useSkill(g,p,{id:'lock',target:q.seat}))
+  E.advanceTurn(g)
+  assert(E.useSkill(g,q,{id:'rescue'}))
+  assert.equal(q.magic.energy,5900)
+  assert(E.applyDiscard(g,q.seat,q.hand[0].id,false))
+  assert(!E.applyDiscard(g,q.seat,q.drawnId,false))
+  const r=g.players[(q.seat+1)%4]
+  g.turn=r.seat;g.phase='play';r.magic.draws=2
+  r.hand.push(g.wall.shift());r.drawnId=r.hand.at(-1).id
+  const target=()=>Skills.menu(g,r).targets.find(x=>x.seat===q.seat)
+  assert.equal(target().reason,'本局已受锁')
+  assert(!E.useSkill(g,r,{id:'lock',target:q.seat}))
+  assert(!r.lockUsed && !r.magic.spent)
+  assert(E.useSkill(g,r,{id:'lock',target:p.seat}))
+  E.dealRound(g)
+  assert(target().lock)
+  assert(r.lockUsed && p.lockUsed)
+})
+
+test('侦察只修正本人进张提示，牌入河时不重复扣除',async t=>{
+  const {g,p,q,E}=await setup(t)
+  const Table=require('../miniprogram/utils/table')
+  const info=seat=>{
+    const view=E.publicView(g,seat.openid)
+    return Table.remaining(view,view.players[seat.seat])
+  }
+  const mine=info(p),other=info(q),tile=q.hand[0]
+  assert(E.useSkill(g,p,{id:'scout',target:q.seat,slot:0}))
+  assert.equal(info(p)[tile.t],mine[tile.t]-1)
+  assert.deepEqual(info(q),other)
+  q.discards.push(q.hand.shift())
+  Skills.prune(g,q)
+  assert.equal(Skills.known(g,p).length,0)
+  assert.equal(info(p)[tile.t],mine[tile.t]-1)
+})
+
+test('扣点桌按真实余额拦截透支，结算净额包括侦察且无重复扣款',async t=>{
+  const {g,p,q,E}=await setup(t,roster,{economy:'B'})
+  const op={id:'scout',target:q.seat,slot:0}
+  p.score=149
+  assert(!E.useSkill(g,p,op))
+  assert.equal(p.magic.spent,0)
+  p.score=p.magic.opening
+  assert(E.useSkill(g,p,op))
+  assert(!E.useSkill(g,p,op))
+  assert.equal(p.score,39850)
+  E.settle(g,'ryuukyoku',[])
+  const row=g.result.skills[p.seat]
+  assert.equal(row.opening,40000)
+  assert.equal(row.spent,150)
+  assert.equal(p.score-row.opening,g.result.deltas[p.seat]-150)
+  assert.equal(g.players.reduce((a,x)=>a+x.score+x.magic.spent,0),160000)
+  assert(!Object.hasOwn(row,'seen'))
+})

@@ -5,8 +5,10 @@ const original = {budget:7500, scout:1500, reforge:[1500,3500,6000], rollback:50
 const previous = {...original,budget:6500,scout:1000,reforge:[2000,4500,6000],
   rollback:3500,pact:1500,lock:4500,duration:3}
 const previousDirect={...previous,scout:1500}
-const tuned={...previous,reforge:[2500,5000,6000],rollback:3000,pact:1000,staged:true}
-const direct={...tuned,scout:200,reforge:[400,800,1300],rollback:500,pact:200,lock:900,rescue:200}
+// 单张重铸与回溯相差 100 技力不能兼得。强锁后仍够三次侦察。
+const tuned={...previous,scout:700,reforge:[3600,5000,6200],rollback:3000,pact:1000,
+  lock:4400,rescue:600,staged:true,guard:true}
+const direct={...tuned,scout:150,reforge:[400,800,1300],rollback:500,pact:200,lock:800,rescue:100}
 const names = {scout:'侦察',reforge:'重铸',rollback:'回溯',pact:'岭上契约',lock:'强锁',rescue:'解围'}
 function config(g){
   const cash=g.settings.economy==='B'
@@ -20,7 +22,7 @@ const balance = (g,p) => g.settings.economy==='B' ? p.score : p.magic.energy
 function reset(g){
   g.buried=[]
   for(const p of g.players){
-    p.magic={energy:config(g).budget, spent:0, uses:{}, seen:[], draws:Number(p.seat===g.dealer),
+    p.magic={energy:config(g).budget, opening:p.score, spent:0, uses:{}, seen:[], draws:Number(p.seat===g.dealer),
       lock:0, pact:0, acted:false, forced:false, contractDraw:false, victim:0, restricted:0, swaps:0}
   }
 }
@@ -40,22 +42,24 @@ function prune(g,owner){
 }
 function menu(g,p){
   const c=config(g), m=p.magic, funds=balance(g,p), marks=known(g,p)
-  const active=g.phase==='play' && g.turn===p.seat && p.drawnId!=null && !p.rinshan && !m.acted
-  const free=!locked(p) && !p.riichi
-  const targets=g.players.filter(q=>q!==p).map(q=>({
-    seat:q.seat, lock:!q.riichi && !locked(q),
-    slots:Array.from({length:q.hand.length},(_,i)=>i).filter(i=>!marks.some(x=>x.target===q.seat && x.slot===i))
-  }))
+  const window=g.phase!=='play'||g.turn!==p.seat?'等自己摸牌':m.acted?'本巡已发动':
+    p.rinshan?'杠补后不可用':p.drawnId==null?'鸣牌后不可用':''
+  const exchange=locked(p)?'强锁中':p.riichi?'已立直':''
+  const targets=g.players.filter(q=>q!==p).map(q=>{
+    const reason=q.riichi?'已立直':locked(q)?'受锁中':c.guard && q.magic.victim?'本局已受锁':''
+    return {seat:q.seat,lock:!reason,reason,
+      slots:Array.from({length:q.hand.length},(_,i)=>i).filter(i=>!marks.some(x=>x.target===q.seat && x.slot===i))}
+  })
   const river=[]
   p.discards.forEach((t,i)=>{if(!t.called && !t.riichi)river.push(i)})
   const remaining=4-g.rinshanUsed
-  const eligible={
-    scout:targets.some(x=>x.slots.length),
-    reforge:free && g.wall.length>0,
-    rollback:free && river.length>0,
-    pact:p.riichi && remaining>0 && g.wall.length>0,
-    lock:m.draws>=2 && targets.some(x=>x.lock),
-    rescue:locked(p) && m.lock!==1
+  const blocked={
+    scout:targets.some(x=>x.slots.length)?'':'已无未知牌',
+    reforge:exchange || (!g.wall.length?'牌山已空':''),
+    rollback:exchange || (!river.length?'无可换河牌':''),
+    pact:!p.riichi?'需先立直':!remaining?'岭上已空':!g.wall.length?'牌山已空':'',
+    lock:m.draws<2?'第 2 次摸牌起':!targets.some(x=>x.lock)?'无可锁目标':'',
+    rescue:!locked(p)?'未受锁':m.lock===1?'本巡后解除':''
   }
   const items=[]
   for(const id of Object.keys(names)){
@@ -64,8 +68,9 @@ function menu(g,p){
     const left=id==='scout'?null:1-used
     const limit=c.staged?Math.min(3,m.draws):3
     const max=id==='reforge'?Math.min(limit,g.wall.length,p.hand.length,cost.filter(n=>n<=funds).length):0
-    const reason=!left && left!==null?'已用完':!active?m.acted?'本巡已用':'需正常摸牌':
-      !eligible[id]?'条件未满足':funds<(Array.isArray(cost)?cost[0]:cost)?'余额不足':''
+    const price=Array.isArray(cost)?cost[0]:cost
+    const reason=left===0?(id==='lock'?'半庄已用':'本局已用'):window || blocked[id] ||
+      (funds<price?'还差 '+(price-funds):'')
     items.push({id,name:names[id],cost,left,max,reason})
   }
   return {items,targets,river,marks,funds,remaining,duration:c.duration,budget:c.budget}

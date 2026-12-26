@@ -262,7 +262,7 @@ function settle(g, type, winners, ctx) {
       han: sc.han, fu: sc.fu, label: sc.label, yaku: sc.yaku, yakuman: sc.yakuman, deltas, dealer
     }
   }
-  if(g.settings.skill)result.skills=g.players.map(p=>({spent:p.magic.spent,uses:p.magic.uses,
+  if(g.settings.skill)result.skills=g.players.map(p=>({opening:p.magic.opening,spent:p.magic.spent,uses:p.magic.uses,
     victim:p.magic.victim,restricted:p.magic.restricted,points:g.settings.economy==='B'}))
   // 仅正常结算展示最终手牌。十七步的牌池、待打区及内部编号始终不公开。
   const face=t=>({t:t.t,red:!!t.red})

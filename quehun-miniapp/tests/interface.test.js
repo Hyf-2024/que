@@ -471,3 +471,52 @@ test('右上方不放操作按钮，小局流局和荣和均能从结算进入�
     assert.ok(p.run("overlay='"+panel+"';render();regions.every(r=>r.y>=42 || r.x+r.w<=GW-120)"),panel)
   }
 })
+
+test('小屏重铸取消不提交，重选单张后快速连点确认不会选中底层手牌',()=>{
+  const {run,tap,texts}=launch(4,'play')
+  run(`
+    g.settings.skill=true
+    g.skills={marks:[],funds:6500,budget:6500,remaining:4,duration:3,items:[
+      {id:'reforge',name:'重铸',reason:'',cost:[3600,5000,6200],max:1,left:1},
+      {id:'rollback',name:'回溯',reason:'无可换河牌',cost:3000,left:1}
+    ]}
+    g.players.forEach(p=>p.magic={lock:0,pact:0})
+    globalThis.sent=[]
+    gameAction=data=>{sent.push(data)}
+    openSkills()
+    render()
+  `)
+  assert(texts.includes('无可换河牌'))
+  const hit=expr=>{
+    const r=run(expr)
+    tap(r.x+r.w/2,r.y+r.h/2)
+  }
+  hit('regions[1]')
+  hit('regions[1]')
+  hit('regions.at(-2)')
+  assert.equal(run('sent.length'),0)
+  assert.equal(run('skillDraft'),null)
+  hit('regions[1]')
+  hit('regions[1]')
+  hit('regions[2]')
+  assert(run('skillDraft.ids.length===1 && skillDraft.ids[0]===g.players[0].hand[1].id'))
+  const confirm=run('regions.at(-1)')
+  const x=confirm.x+confirm.w/2,y=confirm.y+confirm.h/2
+  tap(x,y)
+  assert.equal(run('overlay'),null)
+  assert(run('!!hitHand('+x+','+y+')'))
+  tap(x,y)
+  assert.equal(run('sent.length'),1)
+  assert.equal(run('selectedTileId'),null)
+  assert(run('sent[0].action==="skill" && sent[0].id==="reforge" && sent[0].expectedVersion===g.version'))
+})
+
+test('最小横屏、标准手机和桌面都给两侧三排牌河留出完整空间',()=>{
+  const {run}=launch(4,'play')
+  for(const [width,height] of [[568,320],[844,390],[1366,724]]){
+    run('fitWindow({windowWidth:'+width+',windowHeight:'+height+'},true);render()')
+    assert(run('layout().sideWidth>=72'))
+    assert(run('38+layout().sideWidth<=layout().cx-103-3*(layout().rth+layout().riverGap)'))
+    assert(run('handRects.length===14 && handRects.every(r=>r.x>=0 && r.x+r.w<=GW && r.y+r.h<=GH)'))
+  }
+})

@@ -212,7 +212,10 @@ function strategy(p, table) {
     if(!menu.items.some(it=>!it.reason))return
     const cash=table.economy==='B', behind=lead<=-6000
     const pay=(!cash || (p.score>7000 && (behind || table.late && lead<0)))
-    if(available('rescue') && (modern?table.wallCount>=8:!closing) && (!cash || behind))return {id:'rescue'}
+    // 解围本巡仍摸切，至少还要有机会再摸一次。已听牌且无威胁时可把资源留给契约。
+    if(available('rescue') && (modern?table.wallCount>=4:!closing) && (!cash || p.score>1200) &&
+       (!modern || threats.length || !M.isTenpai(p.hand.filter(x=>x.id!==p.drawnId),p.melds,mode)))
+      return {id:'rescue'}
     if(available('pact') && table.wallCount>=4 && (!cash || pay && menu.remaining>=3 &&
        (!modern || table.wallCount>=16 && table.late)))return {id:'pact'}
     const targets=menu.targets.map(t=>({...t,...opponents.find(o=>o.seat===t.seat)}))
@@ -252,16 +255,22 @@ function strategy(p, table) {
         const junk=sorted.filter(t=>value(t)<=1)
         // 至少留一张自然打出。边缘手不为孤张耗光后续回溯、契约的预算。
         const n=Math.min(forge.max,cash?1:sh>=4?3:sh>=3?2:1,junk.length-Number(!!modern))
-        const save=modern && (sh===1 || cash && (sh<3 || !behind))
-        if(!save && n && (!reserve || p.magic.draws>=4) && (sh>1 || junk.length>=2) &&
+        // 两向听通常等回溯。首摸只解救很散的手，留一张自然切，避免空选。
+        const isolated=junk.filter(t=>value(t)===0).length
+        const save=modern && (sh===1 || (cash ? sh<3 || !behind :
+          (sh===2 && isolated<3) || (p.magic.draws===1 && sh<4) || (sh===3 && isolated<2)))
+        if(!save && n>0 && (!reserve || p.magic.draws>=4) && (sh>1 || junk.length>=2) &&
            (p.magic.draws>=2 || junk.length>=5) && (!cash || p.magic.draws>=3 && table.late))
           return {id:'reforge',ids:junk.slice(0,n).map(t=>t.id)}
       }
     }
-    const scout=targets.find(q=>q.slots.length && (q.riichi || q.open>=2 || !modern && closing))
+    // 优先查尚未侦察的威胁家。已查到的牌只用于估计，不当作现物。
+    const dangerous=targets.filter(q=>q.slots.length && (q.riichi || q.open>=2 || !modern && closing))
+    const scout=dangerous.find(q=>q.riichi && !menu.marks.some(m=>m.target===q.seat)) || dangerous[0]
     if(available('scout') && scout && (!cash || behind && table.late && scout.riichi && p.score>12000 && (!modern || threats.length>=2)) &&
        !p.riichi && !p.magic.lock &&
-       (!p.magic.uses.scout || threats.length && p.magic.uses.scout<2))
+       (!p.magic.uses.scout || threats.length && p.magic.uses.scout<2 &&
+         (!modern || menu.funds>=available('scout').cost+1000 || closing)))
       return {id:'scout',target:scout.seat,slot:scout.slots[scout.slots.length-1]}
   }
   return {call,discard,kan,skill}

@@ -1,29 +1,54 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>技能麻将 · 五技半庄 · 本地预览</title>
 <style>
-  html, body { margin: 0; background: #0c1c2a; font-family: sans-serif; }
-  html { overflow: hidden; }
-  #bar { min-height:32px; flex-wrap:wrap; display:flex; align-items: center; gap: 8px; padding: 0 10px; color: #ddd; font-size: 12px; background: #111; }
-  #log { display: none }
-  #bar a { color: #9cf; margin-right: 6px; }
+  html, body { margin:0; background:#071b24; font-family:"Microsoft YaHei",sans-serif; overflow:hidden; }
+  body { position:fixed; inset:0; overflow:clip }
+  #stage { position:absolute; inset:0; transform-origin:0 0 }
+  #bar { position:relative; z-index:2; height:44px; display:flex; align-items:center; padding:0 24px; gap:22px;
+    background:#0a222a; color:#aac6cc; box-shadow:inset 0 -1px #274850; font-size:14px }
+  #bar a, summary { color:#d9eee9; text-decoration:none; cursor:pointer; white-space:nowrap }
+  #bar a:hover, summary:hover {color:#ffda89}
+  #bar .brand { font-weight:700; color:#ffda89; font-size:17px; letter-spacing:2px; margin-right:auto }
+  .brand::before {content:'雀'; display:inline-block; border-radius:4px; margin-right:10px; background:#fff6df; color:#0e5747;
+    font-size:16px; line-height:24px; padding:0 3px 0 5px; box-shadow:0 2px #ba975d}
+  details { position:relative }
+  summary { list-style:none; padding:8px 12px; background:#194049; border:1px solid #365d62; border-radius:8px }
+  summary::-webkit-details-marker {display:none}
+  nav { position:absolute; top:calc(100% + 5px); right:0; padding:12px; width:min(470px,82vw); background:#092632;
+    border:1px solid #5d8b89; border-radius:12px; box-shadow:0 10px 45px #001618aa; overflow:auto }
+  nav a {display:inline-block; padding:9px 11px; border-radius:6px; margin:2px; background:#173b46}
+  nav hr {border:0; border-top:1px solid #365d62}
+  #log { display:none }
+  .compact #bar {position:absolute; right:7px; top:5px; height:auto; padding:0; box-shadow:none; background:none; font-size:13px}
+  .compact #bar>a {display:none}
+  .compact summary {padding:6px 10px; background:#0a2531cf; color:#c6e4df}
   #wrap { position: relative; margin: 0 auto; }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; }
   #toast { position: absolute; left: 0; right: 0; top: 40px; text-align: center; color: #fff; font-size: 13px; pointer-events: none; text-shadow: 0 1px 2px #000; }
 </style>
 </head>
 <body>
+<div id="stage">
 <div id="bar">
-  <a href="?#skill" style="color:#f8d889;font-weight:bold">技能麻将 · 五技半庄</a>
-  <a href="/preview/compare.html">报牌试听</a><a href="?economy=B#skill">扣点桌</a><a href="?rescue=1#skill">试验 · 解围</a> 预览
-  <a href="#home">首页</a><a href="#create">选择模式 · 玩法说明</a><a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
+  <a class="brand" href="/#skill">技能麻将</a>
+  <a href="/#create">建房与规则</a><a href="/?economy=B#skill">扣点桌</a><a href="/?rescue=1#skill">解围桌</a>
+  <a href="/preview/compare.html" target="_blank" rel="noopener">八套报牌</a>
+  <details><summary>更多 ▾</summary><nav>
+  <a href="/#home">首页</a><a href="/#skill">五技半庄</a><a href="/#create">建房与规则</a>
+  <a href="/?economy=B#skill">扣点桌</a><a href="/?rescue=1#skill">解围桌</a>
+  <a href="/preview/compare.html" target="_blank" rel="noopener">报牌试听</a>
+  <hr>模拟场景
+  <a href="#room">房间</a><a href="#room-play">房间(对局中)</a>
   <a href="#game-washizu">瓦西子</a><a href="#game-4">四人打牌</a><a href="#game-4-call">四人鸣牌</a><a href="#game-3">三人</a><a href="#game-2-build">组牌</a><a href="#game-2">十七步</a><a href="#end">结算</a><a href="#yaku">番型</a>
   <a href="?#home">适应窗口</a><a href="?small#home">小屏</a><a href="?standard#home">标准</a><a href="#game-4-guide">可做番型</a><a href="#game-4-river">牌河</a><a href="#game-4-hint">听牌</a><a href="#game-2-build-auto">预估</a><a href="#game-4-menu">菜单</a><a href="#game-2-build-suggest">推荐</a><a href="#game-4-quick">快捷</a><a href="#game-4-urgent">3秒</a><a href="?safe#game-4">安全区</a><span id="log"></span>
+  </nav></details>
 </div>
 <div id="wrap"><canvas id="cv" width="812" height="375"></canvas><div id="toast"></div></div>
+</div>
 
 <script src="preview/loader.js"></script>
 <script>
@@ -34,10 +59,20 @@ const ctx = cv.getContext('2d')
 const wrap = document.getElementById('wrap')
 const small = location.search.includes('small')
 const fixed = small || /standard|safe/.test(location.search)
-let width, height
+const stage=document.getElementById('stage'), more=document.querySelector('details')
+let width, height, rotated
 function fitPreview(){
-  const w = Math.max(1,innerWidth)
-  const h = Math.max(1, innerHeight-document.getElementById('bar').offsetHeight)
+  // 竖拿手机时也把横向牌桌铺满，指针在下方按同一旋转逆变换。
+  const vw=document.documentElement.clientWidth,vh=document.documentElement.clientHeight
+  rotated=vw<vh
+  const w=Math.max(vw,vh), full=Math.min(vw,vh)
+  const compact=full<510 || w<830
+  stage.classList.toggle('compact',compact)
+  stage.style.width=w+'px'
+  stage.style.height=full+'px'
+  stage.style.transform=rotated?'translateX('+vw+'px) rotate(90deg)':''
+  more.querySelector('nav').style.maxHeight=(full-90)+'px'
+  const h=Math.max(1,full-(compact?0:document.getElementById('bar').offsetHeight))
   width = fixed ? (small ? 568 : 812) : w
   height = fixed ? (small ? 320 : 375) : Math.min(h, Math.round(w*.75))
   const zoom = Math.min(1,w/width,h/height)
@@ -156,10 +191,12 @@ window.addEventListener('resize',()=>{
 // 小屏预览按实际显示比例换回模拟窗口坐标。
 function touch(e){
   const r=cv.getBoundingClientRect()
-  return {changedTouches:[{clientX:(e.clientX-r.left)*width/r.width,clientY:(e.clientY-r.top)*height/r.height}]}
+  const x=(e.clientX-r.left)/r.width, y=(e.clientY-r.top)/r.height
+  return {changedTouches:[{clientX:(rotated?y:x)*width,clientY:(rotated?1-x:y)*height}]}
 }
 let activePointer=null
 cv.addEventListener('pointerdown',e=>{
+  if(more.open){more.open=false;return}
   if(activePointer!==null)return
   activePointer=e.pointerId
   cv.setPointerCapture(activePointer)
@@ -179,6 +216,13 @@ cv.addEventListener('lostpointercapture',e=>{
   if(handlers.cancel)handlers.cancel()
 })
 
+document.getElementById('bar').addEventListener('click',e=>{
+  const link=e.target.closest('a')
+  if(!link)return
+  more.open=false
+  if(live && !link.target && !confirm('切换页面将离开当前本地牌桌，继续吗？')){e.preventDefault();return}
+  if(link.href===location.href)location.reload()
+})
 const app = require('miniprogram/game.js')
 const h = location.hash || '#home'
 if (h==='#skill')startSkill().catch(e=>wx.showToast({title:e.message}))

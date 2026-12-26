@@ -1,8 +1,12 @@
-// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash]
+// node scripts/skill-arena.js 起点 种子数 previous|strategy|tuned 输出.json [并发数] [normal|easy] [standard|cash] [对照代码目录]
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
-const {createCloudMock}=require('../tests/helpers/mock-cloud')
-const {defaultsFor}=require('../miniprogram/utils/settings')
+// 对照版本使用同一个测量脚本，避免把旧版策略和试验开关带进线上判定。
+const root=require('node:path').resolve(process.argv[9]||__dirname+'/..')
+const {createCloudMock}=require(root+'/tests/helpers/mock-cloud')
+const {defaultsFor}=require(root+'/miniprogram/utils/settings')
+const Bot=require(root+'/cloudfunctions/game/bot')
+const M=require(root+'/cloudfunctions/game/mahjong')
 const {simulation:E,restore}=createCloudMock()
 restore()
 const ids=['scout','reforge','rollback','pact','lock','rescue']
@@ -42,6 +46,33 @@ function add(map,key,obj){
   const row=map[key] ||= {}
   for(const [k,v] of Object.entries(obj))row[k]=(row[k]||0)+v
 }
+// 只观察实际走到 AI 选技的窗口。优先和牌或杠、未被轮到、付不起均不计机会。
+let track
+const strategy=Bot.strategy
+Bot.strategy=function(p,table){
+  const bot=strategy(p,table)
+  if(!track)return bot
+  const decide=bot.skill
+  bot.skill=()=>{
+    const move=decide()
+    const {out,seen}=track
+    for(const item of table.skills.items)if(!item.reason){
+      const first=!seen[p.seat].has(item.id)
+      seen[p.seat].add(item.id)
+      add(out.opportunity,item.id,{windows:1,hands:+first})
+    }
+    if(move){
+      assert(seen[p.seat].has(move.id))
+      add(out.timing,move.id,{first:+(p.magic.draws===1),second:+(p.magic.draws===2),uses:1})
+      if(move.id==='reforge'){
+        const sh=M.shantenOf(M.typesOf(p.hand),p.melds.length)
+        add(out.timing,'sh'+sh,{uses:1,tiles:move.ids.length})
+      }
+    }
+    return move
+  }
+  return bot
+}
 function play(seed,economy,variant,seat,checks){
   const initialPoints=economy==='A'?25000:40000
   const g={version:0,status:'playing',mode:4,minHan:0,dealer:seed%4,firstDealer:seed%4,log:[],
@@ -52,6 +83,8 @@ function play(seed,economy,variant,seat,checks){
       difficulty,omit:variant==='off'?'all':seat===i?(variant==='unassisted'?'rescue':variant):''}))}
   const out={match:{matches:1,hands:0},seats:{},skill:{},focus:{},totals:{},byRank:{},bySeat:{}}
   const users=Array.from({length:4},()=>new Set())
+  const observe=['full','rescue'].includes(variant)
+  if(observe)Object.assign(out,{opportunity:{},timing:{},tail:{}})
   let hand=0, cost=0
   const old=Math.random
   try{
@@ -67,6 +100,7 @@ function play(seed,economy,variant,seat,checks){
       const before=g.players.map(p=>p.score)
       const ranks=g.players.slice().sort((a,b)=>b.score-a.score ||
         (a.seat-g.firstDealer+4)%4-(b.seat-g.firstDealer+4)%4).map(p=>p.seat)
+      if(observe)track={out,seen:users.map(()=>new Set())}
       g.total=4*initialPoints-cost
       for(let k=0;g.phase!=='end';k++){
         assert(k<360,'循环 '+seed)
@@ -83,6 +117,10 @@ function play(seed,economy,variant,seat,checks){
         if(economy==='B')cost+=m.spent
         const row={hands:1,win:+(i===r.winnerSeat),dealIn:+(i===r.fromSeat),net:p.score-before[i],
           draw,spent:m.spent,restricted:m.restricted,used:Object.values(m.uses).reduce((a,b)=>a+b,0)}
+        if(observe){
+          add(out.tail,'all',{loss8000:+(row.net<=-8000),bottom:+(before[i]<=Math.max(...before)-12000),repeat:+(m.victim>1)})
+          if(m.victim)add(out.tail,'victim',{loss8000:+(row.net<=-8000),bottom:+(before[i]<=Math.max(...before)-12000)})
+        }
         add(out.seats,i,row)
         add(out,'totals',row)
         if(i===seat)add(out,'focus',row)
@@ -102,7 +140,7 @@ function play(seed,economy,variant,seat,checks){
         if(m.victim)users[i].add('victim')
       }
     }while(true)
-  }finally{Math.random=old}
+  }finally{Math.random=old;track=null}
   for(const {seat:i,rank,pool} of g.result.final){
     const row={matches:1,rank,first:+(rank===1),net:pool}
     for(const id of users[i])add(out.skill,id,{matches:1,rank,first:+(rank===1)})
@@ -131,13 +169,15 @@ function sample(seed){
         const r=play(seed,economy,variant,seat,checks)
         const base=results[economy+(variant==='unassisted'?'rescue':'full')].seats[seat]
         const f=r.focus
-        r.paired={net:base.net-f.net,rank:f.rank-base.rank,first:base.first-f.first}
+        const net=base.net-f.net
+        r.paired={net,rank:f.rank-base.rank,first:base.first-f.first,last:+(base.rank===4)-Number(f.rank===4),
+          loss12000:+(net<=-12000),gain12000:+(net>=12000)}
         r.perSeat={[seat]:r.paired}
         results[key].push(r)
       }
     }
   }
-  return results
+  return {results,orders:checks.map(row=>require('node:crypto').createHash('sha256').update(row).digest('hex'))}
 }
 function combine(to,from){
   for(const [k,v] of Object.entries(from)){
@@ -148,7 +188,9 @@ function combine(to,from){
 function summarize(samples){
   const report={start:+start,n,profile,difficulty,suite,hands:0,matches:0,runs:{}}
   const deltas={}
-  for(const sample of samples)for(const [key,group] of Object.entries(sample)){
+  report.orders=samples.map(x=>x.orders)
+  report.samples={}
+  for(const {results:sample} of samples)for(const [key,group] of Object.entries(sample)){
     const run=report.runs[key]||={}
     for(const r of [].concat(group)){
       combine(run,r)
@@ -158,6 +200,7 @@ function summarize(samples){
     if(Array.isArray(group)){
       const avg=group.reduce((a,x)=>a+x.paired.net/4,0)
       ;(deltas[key]||=[]).push(avg)
+      ;(report.samples[key]||=[]).push(group.map(x=>x.paired.net))
     }
   }
   for(const [key,values] of Object.entries(deltas)){

@@ -81,12 +81,13 @@ const C = {
   felt: '#12635c',
   feltDark: '#09383b',
   header: '#102733',
-  card: '#163644',
-  card2: '#205360',
-  line: '#39616b',
+  card: '#153540',
+  card2: '#20505a',
+  line: '#426168',
   text: '#fff9eb',
   sub: '#aac6cc',
-  accent: '#f2ce82',
+  accent: '#ffda8b',
+  mint: '#84ebca',
   danger: '#ff957f',
   tile: '#f7f2e6',
   tileEdge: '#d6cdb4',
@@ -377,8 +378,9 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath()
 }
 
+const uiFont='px "PingFang SC", "Microsoft YaHei", sans-serif'
 function drawText(text, x, y, size, color, align, weight) {
-  ctx.font = (weight ? weight + ' ' : '') + size + 'px sans-serif'
+  ctx.font = (weight ? weight + ' ' : '') + size + uiFont
   ctx.fillStyle = color || C.text
   ctx.textAlign = align || 'left'
   ctx.textBaseline = 'middle'
@@ -426,10 +428,10 @@ function beginScroll(top, bottom) {
 // 自动缩小字号以适配最大宽度
 function fitText(text, x, y, maxW, size, color, align, weight) {
   let s = size
-  ctx.font = (weight ? weight + ' ' : '') + s + 'px sans-serif'
+  ctx.font = (weight ? weight + ' ' : '') + s + uiFont
   while (s > 9 && ctx.measureText(String(text)).width > maxW) {
     s -= 1
-    ctx.font = (weight ? weight + ' ' : '') + s + 'px sans-serif'
+    ctx.font = (weight ? weight + ' ' : '') + s + uiFont
   }
   let clipped = String(text)
   if(ctx.measureText(clipped).width>maxW){
@@ -1314,24 +1316,25 @@ function drawCreate() {
       const x=16+i*(bw+6), on=createMode===m.value
       const fg=on?C.bg:C.text
       ctx.fillStyle=on?C.accent:C.card
-      roundRect(x,57,bw,42,8);ctx.fill()
-      fitText(m.label,x+bw/2,69,bw-6,14,fg,'center','bold')
-      fitText(m.hint,x+bw/2,87,bw-6,12,on?C.bg:C.sub,'center')
-      pushRegion(x,57,bw,42,()=>{
+      roundRect(x,54,bw,76,9);ctx.fill()
+      ctx.strokeStyle=on?C.accent:C.line;ctx.lineWidth=1;ctx.stroke()
+      fitText(m.label,x+bw/2,68,bw-8,15,fg,'center','bold')
+      fitText(m.hint,x+bw/2,86,bw-6,12,on?'#543d18':C.sub,'center')
+      pushRegion(x,54,bw,43,()=>{
         if(on)return
         advanced=false
         createMode=m.value
         createSettings=loadSettings(m.value)
       })
-      button(x,101,bw,33,'玩法说明 ›',()=>{
+      button(x+1,98,bw-2,32,'玩法说明 ›',()=>{
         if(!busy){readingMode=m;scrollY=maxScroll=0}
-      },{size:13,fg:C.accent,bg:C.card2,radius:6})
+      },{size:13,fg:on?C.accent:C.mint,bg:on?'#294135':'#102c38',radius:7})
     })
     const top=GH<365?138:146
     const rows = createRows()
     const gapY = GH < 365 ? 3 : 6
     const rowH = Math.min(64,Math.floor((GH-top-65-3*gapY)/4))
-    const inset = Math.min(6,Math.floor((rowH-26)/2))
+    const inset = Math.max(0,Math.min(4,Math.floor((rowH-32)/2)))
     const perCol = 4
     const cols = rows.length > perCol ? 2 : 1
     const colW = cols === 2 ? (W - 48 - 16) / 2 : W - 48
@@ -1340,7 +1343,7 @@ function drawCreate() {
       const r = i % perCol
       const x = 24 + col * (colW + 16)
       const y = top + r * (rowH + gapY)
-      ctx.fillStyle = C.card
+      ctx.fillStyle = row.field==='economy'?'#164942':C.card
       roundRect(x, y, colW, rowH, 8)
       ctx.fill()
       drawText(row.label, x + 14, y + rowH / 2, 14, C.text)
@@ -1350,13 +1353,13 @@ function drawCreate() {
       } else if (row.toggle) {
         button(rx - 78, y + inset, 64, rowH - 2*inset, rowValue(row), () => cycleRow(row, 1), { bg: rowValue(row) === '开' ? C.card2 : 'transparent', border: C.line, size: 13, radius: 6 })
       } else {
-        button(rx - 150, y + inset, 28, rowH - 2*inset, '‹', () => cycleRow(row, -1), { bg: C.card2, size: 17, radius: 6 })
-        fitText(rowValue(row), rx - 93, y + rowH / 2, 62, 13, C.accent, 'center')
-        button(rx - 56, y + inset, 28, rowH - 2*inset, '›', () => cycleRow(row, 1), { bg: C.card2, size: 17, radius: 6 })
+        button(rx - 154, y + inset, 38, rowH - 2*inset, '‹', () => cycleRow(row, -1), { bg: C.card2, size: 17, radius: 6 })
+        fitText(rowValue(row), rx - 83, y + rowH / 2, 64, 14, C.accent, 'center')
+        button(rx - 50, y + inset, 38, rowH - 2*inset, '›', () => cycleRow(row, 1), { bg: C.card2, size: 17, radius: 6 })
       }
     })
     if(createMode!==2)button(24,GH-56,146,44,advanced?'‹ 基础设置':'对局规则 ›',()=>{advanced=!advanced},{size:15,fg:C.accent})
-    button(createMode===2?24:180, GH - 56, W - (createMode===2?48:204), 44, '创建并进入房间', () => {
+    button(createMode===2?24:180, GH - 56, W - (createMode===2?48:204), 44, busy?'创建中…':'创建房间  ·  '+modes.find(m=>m.value===createMode).label, () => {
       if (busy) return
       busy = true
       callRoom({ action: 'create', mode: typeof createMode==='string'?4:createMode, settings: createSettings, profile: getProfile() }).then(data => {
@@ -1365,8 +1368,32 @@ function drawCreate() {
         remember('que_settings_'+createMode,createSettings)
         enterRoom(data.roomId)
       }).catch(() => { busy = false })
-    }, { bg: C.card2, size: 17, weight: 'bold' })
+    }, { bg: C.accent, fg:C.bg, size: 16, weight: 'bold' })
   })
+}
+
+// 本地预览没有邀请链接。顺序补空位，保留用户手动添加的座位和难度。
+async function fillLocalTable(){
+  if(busy || wx.localTable!==true || !room || room.ownerOpenid!==state.openid || room.status!=='waiting')return
+  const id=room.roomId
+  const here=()=>screen==='room' && room?.roomId===id && room.status==='waiting'
+  busy=true
+  roomPending='fill'
+  try{
+    for(let seat=0;here() && seat<room.mode;seat++){
+      if(room.players.some(p=>p.seat===seat))continue
+      const result=await callRoom({action:'addBot',roomId:id,seat,difficulty:'normal'})
+      if(here())acceptRoom(result)
+    }
+    if(here() && room.players.length===room.mode){
+      const started=await callRoom({action:'start',roomId:id})
+      if(here())acceptRoom(started)
+    }
+  }catch(_){
+    if(here())wx.showToast({title:'未能开局，请检查空位和准备状态',icon:'none'})
+  }finally{
+    if(roomPending==='fill'){roomPending='';busy=false}
+  }
 }
 
 const botLevels = ['easy','normal','hard']
@@ -1508,7 +1535,7 @@ function drawRoom() {
           ctx.lineWidth = 1
           ctx.stroke()
           drawText('＋ 添加人机', x + seatW / 2, seatsTop + seatH*.35, 14, C.accent, 'center', 'bold')
-          drawText('或等待好友加入', x + seatW / 2, seatsTop + seatH*.7, 12, C.sub, 'center')
+          drawText(wx.localTable===true?'选择难度 ›':'或等待好友加入', x + seatW / 2, seatsTop + seatH*.7, 12, C.sub, 'center')
           pushRegion(x, seatsTop, seatW, seatH, () => configureBot(i))
           continue
         }
@@ -1561,15 +1588,17 @@ function drawRoom() {
       return
     }
     const items = [{ text: roomPending === 'ready' ? '同步中…' : isReady ? '取消准备' : '准备', bg: isReady ? C.card : C.card2, onClick: () => act({ action: 'ready', roomId: room.roomId, ready: !isReady }) }]
-    if (isOwner) items.push({ text: roomPending === 'start' ? '开局中…' : '开始对局', bg: C.accent, fg: C.bg, onClick: () => act({ action: 'start', roomId: room.roomId }) })
-    items.push({ text: '邀请好友', bg: 'transparent', border: C.accent, fg: C.accent, onClick: invite })
+    const fill=wx.localTable===true && isOwner && players.length<room.mode
+    if(isOwner && wx.localTable===true)items.length=0
+    if (isOwner) items.push({ text: roomPending==='fill'||roomPending==='start'?'开局中…':fill?'补齐人机并开局':'开始对局', bg: C.accent, fg: C.bg, onClick: fill?fillLocalTable:() => act({ action: 'start', roomId: room.roomId }) })
+    if(wx.localTable!==true)items.push({ text: '邀请好友', bg: 'transparent', border: C.accent, fg: C.accent, onClick: invite })
     items.push({ text: '离开房间', bg: 'transparent', border: C.line, fg: C.sub, onClick: () => act({ action: 'leave', roomId: room.roomId }, () => { clearLastRoom(); setScreen('home') }) })
     const iw = (W - 48 - (items.length - 1) * 8) / items.length
     items.forEach((it, i) => {
       button(left + i * (iw + 8), by, iw, bh, it.text, it.onClick, { bg: it.bg, fg: it.fg || C.text, border: it.border, size: it.text.length > 2 ? 14 : 16, weight: it.bg === C.accent ? 'bold' : null })
     })
     const allReady = players.length === room.mode && players.every(p => p.openid === room.ownerOpenid || p.ready)
-    const tip = players.length < room.mode
+    const tip = fill?'默认添加普通人机，点空位可单独选择难度':players.length < room.mode
       ? '还差 ' + (room.mode - players.length) + (isOwner ? ' 人，点空位添加人机或邀请好友' : ' 人，等待好友加入')
       : (allReady ? '全员已准备' + (isOwner ? '，点击「开始对局」' : '，等待房主开始') : '等待其他玩家准备…')
     drawText(tip, W / 2, by + bh+19, 12, allReady ? C.accent : C.sub, 'center')
@@ -1822,14 +1851,14 @@ function drawHands(g){
 }
 function drawOverlay(g) {
   regions=[]; handRects=[]
-  ctx.fillStyle='rgba(3,14,23,.92)'
+  ctx.fillStyle=overlay==='skills'?'rgba(5,22,30,.985)':'rgba(3,14,23,.92)'
   fillWindow()
+  if(overlay==='skills')return drawSkills(g,meOf(g))
   const close=()=>{if(overlay==='voices')stopVoice();overlay=overlay==='lastHands'?'review':null;reviewPage=0}
   button(9,7,60,34,'关闭',close,{size:14})
   const deadline=g.phase==='build'?g.buildDeadline:g.autoDeadline
   if(g.phase==='end' && g.nextDeadline && !g.result?.final)drawText('结算 · '+secondsLeft(g.nextDeadline)+' 秒',GW/2,24,13,C.accent,'center')
   if(deadline && g.phase!=='end') drawClock(g,Math.max(225,Math.min(GW/2-12,view.barEnd-155)),5,144,37,true)
-  if(overlay==='skills')return drawSkills(g,meOf(g))
   if(overlay==='voices')return drawVoices(false)
   if(overlay==='rules')return drawRules(g)
   if(overlay==='hands' || overlay==='lastHands')return drawHands(overlay==='hands'?g:g.previous)
@@ -1996,10 +2025,10 @@ function posOf(g, seat) {
 const POS_NAME = { me: '你', right: '右家', top: '对家', left: '左家' }
 
 function layout() {
-  const th = Math.min(78, Math.floor(GH * .18 * display.hand), Math.floor(((GW - 32) / 14 - 2) / .7))
+  const th = Math.min(78, Math.floor(GH * .195 * display.hand), Math.floor(((GW - 29) / 14 - 2) / .7))
   const tw = Math.floor(th * 0.7)
   // 手牌与上家牌列之间留出固定的三行牌河，整局不随弃牌张数改变牌面尺寸。
-  const bottom=GH-th-23, cy=Math.floor((44+bottom)/2)
+  const bottom=GH-th-29, cy=Math.floor((44+bottom)/2)
   const capacity=Math.min(Math.floor((cy-44-38)/3),Math.floor((GW/2-216)/3))
   const riverGap=display.river>1?1:2
   const rth=Math.min(capacity-riverGap,Math.round(Math.min(29,capacity-2)*display.river))
@@ -2011,7 +2040,9 @@ function layout() {
   const quickX=6+3*step,sortX=quickX+quick+4
   const topLeft=sortX+sort+6,topRight=Math.max(topLeft+55,Math.min(view.barEnd-7,GW-104))
   const sideStart=Math.max(45,view.barBottom+5)
-  return {th,tw,rth,rtw,riverGap,bth,btw:Math.floor(bth*.7),cx:GW/2,cy,
+  // 两侧从边架到三排牌河外沿的固定净宽，防止后半局的提示卡遮住牌河。
+  const sideWidth=Math.floor(GW/2-106-3*(rth+riverGap)-38)
+  return {th,tw,rth,rtw,riverGap,bth,sideWidth,btw:Math.floor(bth*.7),cx:GW/2,cy,
     step,quick,sort,quickX,sortX,topLeft,topRight,sideStart,compact}
 }
 
@@ -2147,10 +2178,14 @@ function drawNamePlate(x, y, w, p, g) {
   const offline=member && member.connection==='offline'
   const chat=room?.chat
   const msg=!display.muteChat && chat?.seat===p.seat && Controls.clock()-chat.at<4500 && messages[chat.id]
-  const nick=p.isBot ? botLabel(p.difficulty)+'·'+p.nickname.replace(/^人机·/,'') : p.nickname || '雀士'
+  const nick=p.isBot ? (w>=110 && p.difficulty!=='normal'?botLabel(p.difficulty)+'·':'')+p.nickname.replace(/^人机·/,'') : p.nickname || '雀士'
   drawText(p.isBot?'机':Array.from(nick)[0],x+15,y+17,12,C.text,'center','bold')
-  fitText((msg && !responding && !action) ? msg : (action || (responding?'响应中':offline?'离线':p.hosting?'托管':isDealer?'东庄':jk))+' · '+nick,x+31,y+10,w-34,12,isDealer ? C.accent : C.text,'left')
-  fitText(p.score + (w < 100 ? '' : ' 点') + (p.riichi ? ' · 立直' : '') + (p.hosting ? ' · 托管' : ''), x+31,y+25,w-34,11,p.hosting?C.accent:p.riichi?C.danger:C.sub,'left')
+  const status=p.magic?.lock?'锁'+p.magic.lock:p.magic?.pact?'契'+Math.min(p.magic.pact,g.skills?.remaining||0):p.riichi?'立直':p.hosting?'托管':''
+  const prefix=action || (responding?'响应中':offline?'离线':p.hosting?'托管':isDealer?'东庄':jk)
+  const small=w<101
+  const caption=small && status?prefix+'·'+status:prefix+' · '+nick
+  fitText((msg && !responding && !action && !status)?msg:caption,x+31,y+10,w-34,12,isDealer ? C.accent : C.text,'left')
+  fitText(p.score+(small?'':status?' · '+status:' 点'),x+31,y+25,w-34,12,p.magic?.lock||p.riichi?C.danger:status?C.accent:C.text,'left','bold')
   // 立直棒：名字牌左侧的竖条
   if (p.riichi) {
     ctx.fillStyle = C.accent
@@ -2293,7 +2328,9 @@ function drawMyArea(g, L, me) {
   while (scale>.4 && groupWidth()+handWidth+26>GW)scale-=.04
   const meldsWidth=groupWidth()
   let x=Math.max(8,Math.min(L.cx-handWidth/2,GW-16-meldsWidth-handWidth))
-  const y = GH - L.th - 6
+  const y = GH - L.th - 7
+  ctx.fillStyle='rgba(4,25,30,.52)'
+  roundRect(x-6,y-5,handWidth+10,L.th+16,8);ctx.fill()
   handRects = []
   hand.forEach((t, i) => {
     const sep = drawnSeparate && t.id === drawnId ? 10 : 0
@@ -2305,7 +2342,11 @@ function drawMyArea(g, L, me) {
     if (!dragging) {
       const old = flight && flight.old.find(r=>r.id===t.id)
       const px = old ? x + (old.x-x)*Math.pow(1-flight.progress,2) : x
-      const fresh = t.id===drawnId && Date.now()-turnStarted<1100
+      const fresh = t.id===drawnId
+      if(fresh || selectedTileId===t.id){
+        ctx.fillStyle=selectedTileId===t.id?C.accent:C.mint
+        roundRect(px-1,y-raised-3,L.tw+2,L.th+7,6);ctx.fill()
+      }
       drawTileFace(px, y - raised, L.tw, L.th, t.t, t.red, 0, { highlight: raised > 0 || fresh })
       if (flags.safe && g.mode!==2) {
         const threats=g.players.filter(p=>p.seat!==me.seat && p.riichi)
@@ -2416,6 +2457,24 @@ function drawCenter(g,L) {
   pushRegion(x+78,y+33,114,38,()=>{overlay='details'})
 }
 
+// 最近打出的实体可能已经被鸣走。可响应时总以服务端给出的响应牌为准。
+function drawLatest(g,L){
+  if(g.mode===2 || pendingDiscard)return
+  const response=g.phase==='call' && !!meOf(g).options
+  const seat=g.callDiscard?.seat ?? g.recentSeat
+  const river=g.players.find(p=>p.seat===seat)?.discards
+  const t=g.callDiscard?.tile || river?.[river.length-1]
+  if(!t)return
+  const w=Math.min(132,L.sideWidth),x=GW-38-w,y=46
+  ctx.fillStyle=response?'#753821':'#0a3136'
+  roundRect(x,y,w,61,10);ctx.fill()
+  ctx.lineWidth=1.3;ctx.strokeStyle=response?C.accent:'#63968c';ctx.stroke()
+  drawTileFace(x+6,y+7,32,45,t.t,t.red,0)
+  const from=seat===g.meSeat?'我':POS_NAME[posOf(g,seat)]
+  const what=g.chankan?'加杠':t.called?'被鸣':'打出'
+  fitText(w<104?from:from+' '+what,x+44,y+17,w-47,13,response?C.text:C.sub,'left')
+  fitText((t.red?'赤':'')+tileName(t.t),x+44,y+41,w-47,19,C.accent,'left','bold')
+}
 function drawActionButtons(g, L, me) {
   const y = GH - L.th - 67
   const bw = GW < 660 ? 52 : 64
@@ -2423,7 +2482,8 @@ function drawActionButtons(g, L, me) {
   const items = []
   const myTurn = g.phase === 'play' && g.turn === me.seat
   if (myTurn && g.mode !== 2) {
-    if(g.skills?.items.some(x=>!x.reason))items.push({text:'技能',fg:C.bg,bg:C.accent,onClick:openSkills})
+    const usable=g.skills?.items.filter(x=>!x.reason).length
+    if(usable)items.push({text:'技能',usable,onClick:openSkills})
     if(me.canNorth)items.push({text:'拔北',onClick:()=>gameAction({action:'north'})})
     if (me.tsumo) items.push({ text: '自摸', bg: C.accent, fg: C.bg, onClick: () => gameAction({ action: 'tsumo' }) })
     if (me.canAbortNine) items.push({ text:'九种九牌',size:12,bg:C.card2,onClick:async()=>{
@@ -2451,7 +2511,7 @@ function drawActionButtons(g, L, me) {
   }
   if (!items.length) return false
   // 操作区避开中央牌河。吃牌显示组合，荣和、自摸共用金色。
-  const width=it=>it.tiles?92:it.text.length>=4?78:bw+3
+  const width=it=>it.tiles?92:it.usable?108:it.text.length>=4?78:bw+3
   const size=list=>list.reduce((a,it)=>a+width(it)+5,0)
   const available=L.cx-108
   let split=0
@@ -2465,20 +2525,24 @@ function drawActionButtons(g, L, me) {
     let x=left?8:GW-6-size(list)*shrink
     for (const it of list) {
       const w=width(it)*shrink-1
-      const color=it.tiles?'#58ebb1':it.text==='碰'?'#55bcff':it.text.includes('杠')?'#ce9aff':
+      const color=it.usable?'#144642':it.tiles?'#74e7bb':it.text==='碰'?'#80ccf4':it.text.includes('杠')?'#d6b8ff':
         ['自摸','荣和'].includes(it.text)?'#ffcd45':it.text.startsWith('立直')?'#ff8c73':it.text==='跳过'?'#39455e':'#fff1ce'
-      const outline=it.text==='跳过'?'#becee6':'#fff7db'
+      const outline=it.usable?C.mint:it.text==='跳过'?'#becee6':'#fff7db'
       ctx.fillStyle='#071823'
       roundRect(x-1,y+3,w+2,bh+1,9);ctx.fill()
       ctx.fillStyle=color
       roundRect(x,y,w,bh,8);ctx.fill()
       ctx.lineWidth=1.6;ctx.strokeStyle=outline;ctx.stroke()
-      if(it.tiles){
+      if(it.usable && w>=78){
+        drawText('技能',x+12,y+bh/2,17,C.text,'left','bold')
+        ctx.fillStyle=C.mint;roundRect(x+w-33,y+9,24,24,12);ctx.fill()
+        drawText(it.usable,x+w-21,y+21,15,C.bg,'center','bold')
+      }else if(it.tiles){
         const tw=Math.min(19,(w-21)/3)
         drawText('吃',x+11,y+bh/2,Math.min(16,w/4),'#063728','center','bold')
         it.tiles.forEach((t,i)=>drawTileFace(x+19+i*tw,y+7,tw-1,26,t,false,0))
       }else{
-        fitText(it.text,x+w/2,y+bh/2,w-4,it.size||18,it.text==='跳过'?'#ffffff':'#142133','center','bold')
+        fitText(it.text,x+w/2,y+bh/2,w-4,it.size||18,it.usable||it.text==='跳过'?'#ffffff':'#142133','center','bold')
       }
       pushRegion(x,y,w,bh,it.onClick)
       x+=w+5
@@ -2821,12 +2885,16 @@ function drawBill(g){
     if(p)list.push('基本点 '+r.base+' · '+(p.ron?'荣和 '+p.ron+' + 本场 '+honba*300:
       (p.tsumoAll?'每家 '+p.tsumoAll:'庄家 '+p.tsumoDealer+' / 闲家 '+p.tsumoNon)+'，每家另付 '+honba*100)+' · 供托 '+(r.sticks||0))
   }
-  if(r.skills)list.push('本局消耗（'+(r.skills[0].points?'已扣点':'独立技力')+'） '+r.skills.map((s,i)=>nick(i)+' '+s.spent).join('  '))
+  if(r.skills)list.push('本局消耗（'+(r.skills[0].points?'扣点已计入净变动':'独立技力，不扣点')+'） '+r.skills.map((s,i)=>nick(i)+' '+s.spent).join('  '))
   if(r.final)list.push('顺位分 =（终局点数 − 返点 + 头名奖励）÷ 1000 + 马点')
   for(const p of g.players){
     const f=r.final?.find(q=>q.seat===p.seat),d=r.deltas?.[p.seat]||0
+    const s=r.skills?.[p.seat]
+    const paid=s?.points?s.spent:0
+    const start=s?.opening ?? (p.score-d+paid)
+    const deposit=start-paid-(p.score-d)
     const line=f?'('+p.score+' − '+f.target+' + '+f.bonus+') ÷ 1000 + ('+f.uma+') = '+f.points+(f.pool?' · 已含供托 '+f.pool:''):
-      (p.score-d)+(d<0?' − ':' + ')+Math.abs(d)+' = '+p.score+' 点'
+      start+(paid?' − 技能 '+paid:'')+(deposit?' − 立直 '+deposit:'')+(d<0?' − ':' + ')+Math.abs(d)+' = '+p.score+' 点'
     list.push(nick(p.seat)+'   '+line)
   }
   const h=Math.min(50,(GH-58)/list.length)
@@ -2845,9 +2913,11 @@ function drawResult(g,L,review=false) {
   const win=r.type==='tsumo'||r.type==='ron'
   const duration=review||!prefs.motion?1:Math.max(0,Math.min(1,(Date.now()-revealAt)*display.speed/560))
   const title=win?name(r.winnerSeat)+(r.type==='tsumo'?'  自摸':'  荣和 · '+name(r.fromSeat)+' 放铳'):'流局'
-  ctx.fillStyle='#0c2230'
+  ctx.fillStyle='#0b222d'
   roundRect(x,y,w,h,14);ctx.fill()
-  ctx.strokeStyle='#a8905e';ctx.lineWidth=1;ctx.stroke()
+  ctx.strokeStyle='#8f8861';ctx.lineWidth=1;ctx.stroke()
+  ctx.fillStyle='rgba(34,82,82,.42)'
+  roundRect(x+3,y+3,w-6,35,11);ctx.fill()
   fitText((review?'上局 · ':ended?'终局 · ':'')+title,x+18,y+21,w*.55,18+4*(1-duration),C.accent,'left','bold')
   const points=win?[r.label && !r.label.includes('番') ? r.label : '',r.han+' 番',r.fu?r.fu+' 符':'',
     r.reveal?'和 '+tileName(r.reveal.win.t):''].filter(Boolean).join('  '):r.abortive?'途中流局 · 庄家连庄':'听牌及得失点'
@@ -2874,29 +2944,30 @@ function drawResult(g,L,review=false) {
   const rh=Math.min(32,(GH-65-by-10)/order.length)
   order.forEach((p,i)=>{
     const py=by+13+rh*(i+.5)
-    const f=rank(p), d=(r.deltas && r.deltas[p.seat] || 0)+(f?f.pool||0:0)
-    ctx.fillStyle=p.seat===g.meSeat?'#224654':'#122f3e'
+    const f=rank(p), skill=r.skills?.[p.seat]
+    const d=skill?.opening!=null?p.score-skill.opening:(r.deltas?.[p.seat]||0)+(f?.pool||0)
+    ctx.fillStyle=p.seat===g.meSeat?'#1d514c':p.seat===r.winnerSeat?'#443e2d':'#122f3e'
     roundRect(x+14,py-rh/2,w-28,rh-2,5);ctx.fill()
     drawText((i+1)+'位',x+27,py,12,C.accent,'left','bold')
     const summary=r.hands?.find(row=>row.seat===p.seat)
-    fitText((p.seat===g.meSeat?'我':p.nickname),x+61,py,summary?58:w-345,13,C.text,'left')
+    fitText(p.seat===g.meSeat?'我':p.nickname.replace(/^人机·/,''),x+61,py,summary?66:w-345,14,C.text,'left','bold')
     if(summary){
-      const s=r.skills?.[p.seat]
-      const inset=s?95:0
-      if(s)fitText((s.points?'扣点 ':'技力 ')+s.spent+(s.victim?' · 锁'+s.restricted+'巡':''),x+122,py,90,11,C.accent,'left')
-      if(s && w<640)fitText('看手牌 ›',x+217,py,w-490,11,C.accent,'left')
-      else handStrip(summary,x+124+inset,py,w-397-inset,rh-6)
+      if(skill){
+        const times=Object.values(skill.uses).reduce((a,n)=>a+n,0)
+        fitText((skill.points?'已扣 ':'技力 ')+skill.spent+' · '+times+' 次'+(skill.victim?' · 受锁 '+skill.restricted+' 巡':''),x+133,py,Math.min(180,w-380),13,C.accent,'left')
+        if(w>=720)handStrip(summary,x+315,py,w-590,rh-6)
+      }else handStrip(summary,x+132,py,w-405,rh-6)
       pushRegion(x+14,py-rh/2,w-28,rh-2,()=>{overlay=review?'lastHands':'hands'})
     }
     if(!ended && !review) {
       const ready=(g.nextReady||[]).includes(p.seat)
       drawText(ready?'已确认':'待确认',x+w-215,py,12,ready?'#7fe6b1':C.accent,'right')
     }
-    if(f) fitText('顺位分 '+(f.points>0?'+':'')+f.points,x+w-204,py,66,12,C.sub,'right')
-    drawText((d>0?'+':'')+d,x+w-144,py,13,d>0?C.accent:d<0?C.danger:C.sub,'right','bold')
-    drawText(Math.round(p.score-d*Math.pow(1-duration,3))+' 点',x+w-28,py,13,C.text,'right')
+    if(f) fitText('顺位分 '+(f.points>0?'+':'')+f.points,x+w-187,py,72,12,C.sub,'right')
+    fitText((skill?'净 ':'')+(d>0?'+':'')+d,x+w-119,py,70,14,d>0?C.mint:d<0?C.danger:C.sub,'right','bold')
+    drawText(Math.round(p.score-d*Math.pow(1-duration,3))+' 点',x+w-25,py,14,C.text,'right','bold')
   })
-  const bottom=GH-52
+  const bottom=GH-55
   if(review) {
     if(r.hands)button(L.cx-170,bottom,150,33,'全员手牌',()=>{overlay='lastHands'},{size:14,fg:C.accent})
     button(L.cx+6,bottom,150,33,'返回牌桌',()=>{overlay=null;reviewPage=0},{bg:C.card2,size:14})
@@ -2906,7 +2977,7 @@ function drawResult(g,L,review=false) {
       button(x+16,bottom,115,33,'返回首页',()=>goHome(),{size:14})
       const pool=r.final && r.final[0].pool
       fitText('含马点、返点'+(pool?' · 供托 '+pool:''),L.cx,bottom+16,w-328,11,C.sub,'center')
-      button(x+w-172,bottom,156,33,busy?'正在续局…':'原班再来一局',rematch,primary)
+      button(x+w-172,bottom,156,40,busy?'正在续局…':'原班再来一局',rematch,primary)
     } else {
       const ready=g.nextReady||[]
       const mine=ready.includes(g.meSeat)
@@ -2914,11 +2985,11 @@ function drawResult(g,L,review=false) {
       const open=room && room.dissolveVote && room.dissolveVote.status==='open'
       const voted=open && room.dissolveVote.votes && room.dissolveVote.votes[state.openid]!=null
       button(x+16,bottom,98,34,voted?'等待表决':open?'解散投票':'解散房间',voted?null:open?()=>handleRoomVote(room,true):proposeDissolve,
-        {bg:'#572835',border:'#ef8c87',fg:'#ffd2c4',size:13})
+        {bg:'transparent',border:C.line,fg:'#ffc2b5',size:13})
       if(g.previous) button(333,6,55,32,'上局',()=>{overlay='review';reviewPage=0},{size:12})
       fitText('已确认 '+ready.length+'/'+g.players.length+' · '+remaining+' 秒后解散',L.cx-12,bottom+17,w-288,13,
         remaining<=20?C.danger:C.accent,'center','bold')
-      button(x+w-147,bottom,131,34,busy?'提交中…':mine?'已确认 · 等待中':'下一局',
+      button(x+w-147,bottom,131,40,busy?'提交中…':mine?'已确认 · 等待中':'下一局',
         busy || mine || !remaining?null:()=>gameAction({action:'next'}),mine?{bg:C.card2,fg:C.sub,size:13}:primary)
     }
   }
@@ -2949,7 +3020,7 @@ function logText(g) {
 }
 
 const themes = [
-  ['松绿','#063331','#12635a','#1c7864'],
+  ['松绿','#04282d','#0e534e','#176e5d'],
   ['深蓝','#081d34','#133d60','#215876'],
   ['墨黑','#10151d','#28303a','#39404c']
 ]
@@ -3028,6 +3099,25 @@ function drawWaits(L,advice,usesLeft){
   const cols=Math.max(1,rows.length),h=80
   const w=Math.min(L.cx-143,Math.max(141,cols*29+10))
   const x=usesLeft?L.cx-w/2:Math.max(38,Math.min(L.cx-110-3*(L.rth+2)-w,88)),y=usesLeft?45:GH-L.th-21-h
+  // 选牌时保留整片河区。两侧都有响应按钮时只留摘要，普通小屏保留七种进张及未见数。
+  if(usesLeft){
+    const bw=Math.min(150,L.sideWidth)
+    button(GW-38-bw,L.cy+20,bw,34,advice+' ›',()=>{overlay='coach'},{size:13,border:C.mint,fg:C.accent})
+    return
+  }
+  if(w>L.sideWidth){
+    const bw=Math.min(204,L.cx-119),by=GH-L.th-71
+    ctx.fillStyle='#0a2632';roundRect(8,by,bw,49,8);ctx.fill()
+    ctx.strokeStyle=C.mint;ctx.lineWidth=1;ctx.stroke()
+    fitText(advice+' ›',8+bw/2,by+9,bw-6,12,C.accent,'center','bold')
+    rows.forEach((r,i)=>{
+      const px=8+(i+.5)*bw/cols
+      drawTileFace(px-7,by+17,14,18,r.t,false,0)
+      drawText('×'+r.left,px,by+43,10,r.left?C.mint:C.danger,'center','bold')
+    })
+    pushRegion(8,by,bw,49,()=>{overlay='coach'})
+    return
+  }
   ctx.fillStyle='#0a2632';roundRect(x,y,w,h,8);ctx.fill()
   ctx.strokeStyle='#64f7c9';ctx.lineWidth=1.5;ctx.stroke()
   fitText(advice,x+w/2,y+12,w-6,12,C.accent,'center','bold')
@@ -3065,7 +3155,7 @@ function drawCoach(g){
   if(pages>1)button(GW-122,GH-41,106,34,'翻页 '+(coachPage+1)+'/'+pages,()=>{coachPage=(coachPage+1)%pages},{size:13})
 }
 
-let skillDraft=null
+let skillDraft=null, skillTap=null
 function openSkills(){
   riichiMode=false
   selectedTileId=null
@@ -3075,117 +3165,148 @@ function openSkills(){
 function drawSkills(g,me){
   const menu=g.skills
   if(!menu)return
-  const w=Math.min(740,GW-26), x=(GW-w)/2, mid=GW/2, d=skillDraft
-  const currency=g.settings.economy==='B'?'点数':'技力'
+  const w=Math.min(744,GW-28), mid=GW/2, x=mid-w/2, d=skillDraft
+  const cash=g.settings.economy==='B',currency=cash?'点':'技力'
   const names=seat=>POS_NAME[posOf(g,seat)]
-  const title=d?menu.items.find(it=>it.id===d.id).name:'技能麻将'
-  const tag=currency+' '+menu.funds+'  ·  岭上余 '+menu.remaining
-  fitText(title+'    '+tag,mid,56,w,17,C.accent,'center','bold')
+  const item=d && menu.items.find(it=>it.id===d.id)
+  const tag=(cash?'直接扣点':'技力')+' '+menu.funds
+  const status=me.delegated?'托管中':busy?'提交中':''
+  const close=()=>{overlay=null;skillDraft=null}
+  button(x,7,68,36,'关闭',close,{size:14,border:C.line})
+  drawText(d?item.name:'选择技能',x+81,25,18,C.text,'left','bold')
+  const clockX=Math.min(view.barEnd-153,x+w-205)
+  fitText(tag,clockX-16,25,clockX-x-170,16,C.accent,'right','bold')
+  drawClock(g,clockX,6,144,38,true)
   const rules={
-    scout:'指定一张暗牌，仅你能跟踪至其离手',
-    reforge:'未立直 · 暗弃补同量，本巡只能切牌',
-    rollback:'未立直 · 换回自己未被鸣的普通河牌',
-    pact:'立直后 · 后续至多四次改摸，自摸加一番',
-    lock:'第二巡起 · 锁未立直者摸切'+(menu.duration?menu.duration+'巡':'到局末'),
-    rescue:'受锁时使用 · 本次摸切后解除强锁'
+    scout:'查一张暗牌，离手前仅自己可见',
+    reforge:'暗弃补牌，本巡只可出牌',
+    rollback:'以手牌换回一张自己的河牌',
+    pact:'改摸岭上自摸加一番 · 余 '+menu.remaining+' 张',
+    lock:'强制摸切 '+menu.duration+' 巡 · 每半庄一次',
+    rescue:'本次摸切后解除强锁'
   }
   const detail={
-    scout:'先选对手，再点暗牌位置。已知牌不可重复侦察。',
-    reforge:'第 1 / 2 / 3 巡起最多换 1 / 2 / 3 张。暗弃不计振听。本巡禁自摸、立直和杠。',
-    rollback:'上排选未被鸣的非宣言牌，下排选手牌。新牌计振听不可响应，旧振听保留到再摸。',
-    pact:'从下次摸牌起生效。真实杠优先，共享四张岭上牌，用尽后恢复正常摸牌。',
-    lock:'第二巡起，选未立直且未锁者。禁鸣牌、立直和换牌，可合法暗杠、有役和牌。',
-    rescue:'本巡仍须摸切。占本次技能机会，之后可正常行动。'
+    scout:'选择对手和暗牌位置。侦察结果只对你可见，离手后消失。',
+    reforge:'第 1 / 2 / 3 次摸牌起最多换 1 / 2 / 3 张。暗弃不计振听，本巡只能出牌。',
+    rollback:'上排选河牌，下排选手牌。替换牌计振听，旧振听保留至再摸。本巡只能出牌。',
+    pact:'立直后从下一摸生效，最多改摸四次。与真实杠共用岭上牌，开杠优先。',
+    lock:'第 2 次摸牌起选未立直者。每人每局只受锁一次，仍可合法暗杠、有役和牌。',
+    rescue:'剩余至少两巡强锁时可用。仍须完成这次摸切，占用本巡技能机会。'
   }
   if(!d){
-    const states=g.players.map(p=>(p===me?'我':names(p.seat))+' '+(p.magic.lock?'锁'+(p.magic.lock<0?'至局末':p.magic.lock+'巡'):
-      p.magic.pact?'契约余'+Math.min(p.magic.pact,menu.remaining):p.riichi?'立直':p.magic.usedLock?'锁已用':'锁未用'))
-    const note=menu.marks.map(m=>names(m.target)+'第'+(m.slot+1)+'张 '+(m.red?'赤':'')+tileName(m.t))
-    fitText((currency==='点数'?'直接扣点，不能透支':'每局补满 '+menu.budget)+'  ·  正常摸牌后一技，倒计时继续，取消免费',mid,78,w,13,C.text,'center')
-    const cw=(w-10)/2, h=Math.min(77,(GH-143)/3)
+    const h=Math.min(90,(GH-104)/3), cw=(w-10)/2
+    fitText((cash?'直接从点棒扣除':'本局预算 '+menu.budget)+'   ·   每次正常摸牌后一技   ·   取消免费，计时继续',x,61,w,13,C.sub,'left')
+    const selectSkill=it=>{skillDraft={id:it.id,ids:[],version:g.version}}
     menu.items.forEach((it,i)=>{
-      const px=x+(i%2)*(cw+10),py=93+Math.floor(i/2)*h
-      const active=!it.reason && !me.delegated && !busy
-      ctx.fillStyle=active?'#165148':'#193445'
-      roundRect(px,py,cw,h-5,9);ctx.fill()
-      const count=it.left==null?'每巡':it.id==='lock'?'半庄余'+it.left:'局余'+it.left
-      fitText(it.name+'  '+[].concat(it.cost).join('/'),px+10,py+h*.29,cw-110,15,active?C.accent:C.text,'left','bold')
-      fitText(it.reason || count,px+cw-9,py+h*.29,93,12,active?C.accent:C.sub,'right')
-      fitText(rules[it.id],px+10,py+h*.67,cw-20,12,active?C.text:C.sub,'left')
-      pushRegion(px,py,cw,h-5,()=>{skillDraft={id:it.id,ids:[],max:it.max,version:g.version}})
+      const px=x+(i%2)*(cw+10), py=77+Math.floor(i/2)*h
+      const reason=status || it.reason, active=!reason
+      ctx.fillStyle=active?'#134741':C.card
+      roundRect(px,py,cw,h-7,10);ctx.fill()
+      ctx.lineWidth=1;ctx.strokeStyle=active?'#479e85':'#244550';ctx.stroke()
+      const badge=reason || (it.id==='reforge'?'可换 '+it.max+' 张':'可用 ›')
+      ctx.fillStyle=active?'#205e53':'#102b36'
+      roundRect(px+cw-98,py+8,88,23,6);ctx.fill()
+      fitText(badge,px+cw-54,py+20,82,13,active?C.mint:C.sub,'center','bold')
+      drawText(it.name,px+13,py+20,16,active?C.text:'#d1dfdf','left','bold')
+      const price=Array.isArray(it.cost)?it.cost[0]+' 起':it.cost
+      fitText(price,px+21+it.name.length*16,py+20,cw-122-it.name.length*16,15,active?C.accent:C.sub,'left','bold')
+      fitText(rules[it.id],px+13,py+h-24,cw-26,13,active?'#d6f1e9':C.sub,'left')
+      pushRegion(px,py,cw,h-7,()=>selectSkill(it))
     })
-    fitText(states.join('     '),mid,GH-36,w,13,C.sub,'center')
-    fitText(note.length?'侦察  '+note.join('   '):'点技能查看细则和选牌  ·  被锁时不可换牌、鸣牌或立直',mid,GH-15,w,13,C.accent,'center')
+    const notes=menu.marks.map(m=>names(m.target)+' '+(m.red?'赤':'')+tileName(m.t))
+    const states=g.players.map(p=>(p===me?'我':names(p.seat))+' '+(p.magic.lock?'锁'+p.magic.lock+'巡':
+      p.magic.pact?'契约余'+Math.min(p.magic.pact,menu.remaining):p.riichi?'立直':p.magic.usedLock?'锁已用':'锁未用'))
+    if(menu.items.length===5){
+      const px=x+cw+10,py=77+2*h
+      drawText('私有侦察  '+notes.length,px+12,py+19,13,C.mint,'left','bold')
+      fitText(notes.join('  ·  ') || '已知牌会从进张余量中扣除',px+12,py+h-25,cw-24,12,C.sub,'left')
+    }
+    fitText(notes.length&&menu.items.length===6?'已查  '+notes.join('   '):states.join('      '),mid,GH-16,w,13,C.sub,'center')
     return
   }
-  const item=menu.items.find(it=>it.id===d.id)
-  fitText(detail[d.id],mid,82,w,14,C.text,'center')
-  const top=101, bottom=GH-57, gap=(bottom-top)/2
+  fitText(detail[d.id],x,62,w,14,C.text,'left')
+  const top=82, bottom=GH-63, gap=(bottom-top)/2
+  const blocked=status || item.reason
   function tiles(rows,y,selected,choose,hidden){
-    const tw=Math.min(48,w/rows.length,(gap-10)*.74)
+    const tw=Math.min(51,w/rows.length,(gap-10)*.72)
     rows.forEach((r,i)=>{
       const px=mid+(i-rows.length/2)*tw, py=y+(gap-tw*1.34)/2
-      if(selected(r)){
+      const on=selected(r),lift=on?5:0
+      if(on){
         ctx.fillStyle=C.accent
-        roundRect(px,py-5,tw,tw*1.34+9,5);ctx.fill()
+        roundRect(px,py-8,tw,tw*1.34+10,5);ctx.fill()
       }
       if(hidden && !r.face){
-        drawTileBack(px+2,py,tw-4,tw*1.34,0)
-        drawText(String(r.index+1),px+tw/2,py+tw*.67,14,C.text,'center','bold')
+        drawTileBack(px+2,py-lift,tw-4,tw*1.34,0)
+        ctx.fillStyle='#10483d';roundRect(px+tw*.2,py+tw*.67-lift-11,tw*.6,22,6);ctx.fill()
+        drawText(String(r.index+1),px+tw/2,py+tw*.67-lift,14,C.text,'center','bold')
       }else{
         const t=r.face||r
-        drawTileFace(px+2,py,tw-4,tw*1.34,t.t,t.red,0,{})
+        drawTileFace(px+2,py-lift,tw-4,tw*1.34,t.t,t.red,0,{})
       }
-      if(!r.disabled)pushRegion(px,py-4,tw,tw*1.34+8,()=>choose(r))
+      if(!blocked && !r.disabled)pushRegion(px,py-7,tw,tw*1.34+10,()=>choose(r))
     })
   }
-  let ready=true
+  let ready=true,summary=rules[d.id]
   if(d.id==='scout'||d.id==='lock'){
-    const bw=(w-16)/3
+    const bw=(w-16)/3, scout=d.id==='scout'
     menu.targets.forEach((t,i)=>{
-      const ok=d.id==='lock'?t.lock:t.slots.length
-      const p=g.players[t.seat]
-      button(x+i*(bw+8),top+gap/2-21,bw,42,names(t.seat)+' · '+p.nickname+(ok?'':' ×'),ok?()=>{
+      const why=scout?(t.slots.length?'':'已查完'):t.reason
+      const p=g.players[t.seat], on=d.target===t.seat
+      button(x+i*(bw+8),top+gap/2-22,bw,44,names(t.seat)+' · '+(why||p.nickname),!why && !blocked?()=>{
         d.target=t.seat;delete d.slot
-      }:null,{bg:d.target===t.seat?'#197563':C.card,fg:ok?C.text:C.sub})
+      }:null,{bg:on?'#185749':C.card,border:on?C.mint:C.line,fg:why?C.sub:on?C.mint:C.text,size:15})
     })
     ready=d.target!=null
-    if(d.id==='scout'){
-      if(ready)tiles(Array.from({length:g.players[d.target].handCount},(_,index)=>{
+    summary=ready?names(d.target)+(scout?(d.slot==null?' · 选一张暗牌':' · 第 '+(d.slot+1)+' 张'):' · 强制摸切 '+menu.duration+' 巡'):'请选择对手'
+    if(scout && ready){
+      tiles(Array.from({length:g.players[d.target].handCount},(_,index)=>{
         const face=menu.marks.find(m=>m.target===d.target && m.slot===index)
         return {index,face,disabled:!!face}
       }),top+gap,r=>r.index===d.slot,r=>{d.slot=r.index},true)
       ready=d.slot!=null
-    }
+    }else fitText(blocked||summary,mid,top+gap*1.5,w,16,C.accent,'center')
   }else if(d.id==='reforge'){
-    fitText('已选 '+d.ids.length+' / '+item.max+' 张    '+item.cost.map((v,i)=>(i+1)+' 张 '+v).join('    '),mid,top+gap/2,w,15,C.accent,'center')
+    const prices=item.cost.map((v,i)=>(i+1)+' 张  '+v)
+    prices.forEach((s,i)=>drawText(s,mid+(i-1)*w*.27,top+gap*.5,16,i>=item.max?C.sub:d.ids.length===i+1?C.accent:C.text,'center','bold'))
     tiles(me.hand,top+gap,r=>d.ids.includes(r.id),r=>{
       if(d.ids.includes(r.id))d.ids=d.ids.filter(id=>id!==r.id)
+      else if(item.max===1)d.ids=[r.id]
       else if(d.ids.length<item.max)d.ids.push(r.id)
     })
     ready=!!d.ids.length
+    summary='已选 '+d.ids.length+' / '+item.max+' 张'+(!cash?' · 与回溯二选一':'')
   }else if(d.id==='rollback'){
     const page=d.page||0, river=menu.river.slice(page*12,page*12+12)
+    if(!river.length)drawText('没有可换回的普通河牌',mid,top+gap/2,15,C.sub,'center')
     tiles(river.map(i=>({...me.discards[i],index:i})),top,r=>d.river===r.index,r=>{d.river=r.index})
-    if(menu.river.length>12)button(x+96,GH-46,80,38,'翻河牌',()=>{d.page=(page+1)%Math.ceil(menu.river.length/12)},{size:13})
+    if(menu.river.length>12)button(x+94,GH-51,76,41,'翻河牌',()=>{d.page=(page+1)%Math.ceil(menu.river.length/12);delete d.river},{size:13})
     tiles(me.hand,top+gap,r=>d.tileId===r.id,r=>{d.tileId=r.id})
     ready=d.tileId!=null && d.river!=null
-  }else fitText(rules[d.id],mid,top+gap,w,17,C.accent,'center')
-  const cost=Array.isArray(item.cost)?item.cost[d.ids.length-1]:item.cost
-  const blocked=item.reason || (me.delegated?'托管中':busy?'提交中':!ready?'请选择':'')
-  button(x,GH-46,88,38,'取消',()=>{skillDraft=null},{size:15})
-  const limit=item.left==null?'每巡一次':(d.id==='lock'?'半庄':'本局')+'余 '+item.left+' 次'
-  fitText(limit,mid,GH-27,w-360,13,C.sub,'center')
-  button(x+w-166,GH-46,166,38,blocked||'确认 · '+cost+currency,blocked?null:async()=>{
+    summary=ready?tileName(me.hand.find(t=>t.id===d.tileId).t)+' 换回 '+tileName(me.discards[d.river].t):'选一张河牌和手牌'
+  }else{
+    drawText(rules[d.id],mid,top+gap-12,19,C.accent,'center','bold')
+    drawText(d.id==='pact'?'共用岭上还剩 '+menu.remaining+' 张':'强锁还剩 '+me.magic.lock+' 巡',mid,top+gap+22,15,C.sub,'center')
+  }
+  const cost=Array.isArray(item.cost)?item.cost[d.ids.length-1]||item.cost[0]:item.cost
+  const disabled=blocked || !ready
+  button(x,GH-51,86,41,'取消',()=>{skillDraft=null},{size:15,border:C.line})
+  const sx=x+(d.id==='rollback' && menu.river.length>12?180:100)
+  const sw=x+w-183-sx
+  fitText(blocked||summary,sx+sw/2,GH-40,sw,14,blocked?C.danger:C.text,'center','bold')
+  const count=item.left==null?'可跨巡使用':d.id==='lock'?'每半庄一次':'每局一次'
+  fitText(count+' · '+(disabled?'消耗 '+cost:'用后余 '+(menu.funds-cost))+currency,sx+sw/2,GH-20,sw,13,C.sub,'center')
+  button(x+w-170,GH-51,170,41,disabled?(blocked?'暂不可用':'等待选择'):'确认 · '+cost+currency,disabled?null:async()=>{
     if(d.version!==gameState?.version || busy)return
-    overlay=null;skillDraft=null
+    close()
     const result=await gameAction({action:'skill',id:d.id,ids:d.ids,target:d.target,slot:d.slot,
       tileId:d.tileId,river:d.river,expectedVersion:d.version})
     if(!result?.skills)return
     const mark=result.skills.marks.find(m=>m.target===d.target && m.slot===d.slot)
     const done=result.log.some(e=>e.type==='skill' && e.seat===me.seat && e.skill===d.id && e.seq>(g.log[g.log.length-1]?.seq||0))
-    showToast(done?item.name+(mark?' · '+tileName(mark.t):'成功')+' · 余 '+result.skills.funds:'本巡已结束')
-  },{size:15,bg:blocked?C.card:C.accent,fg:blocked?C.sub:C.bg})
+    const feedback=mark?names(mark.target)+' '+(mark.red?'赤':'')+tileName(mark.t):summary
+    showToast(done?item.name+' · '+feedback+' · 余 '+result.skills.funds+currency:'本巡已结束')
+  },{size:15,bg:disabled?C.card:C.accent,fg:disabled?C.sub:C.bg,weight:'bold'})
 }
 function drawGameplay() {
   if (flight) {
@@ -3255,7 +3376,10 @@ function drawGameplay() {
   }
   const selected = (g.mode===2 ? me.queue : me.hand).find(t=>t.id===(drag ? drag.tileId : selectedTileId))
   focusType = selected ? selected.t : null
-  if (g.phase !== 'build' && g.phase !== 'end') drawCenter(g, L)
+  if (g.phase !== 'build' && g.phase !== 'end') {
+    drawCenter(g,L)
+    drawLatest(g,L)
+  }
   // 各家
   if (g.phase !== 'build' && g.phase !== 'end') {
     g.players.forEach(p => {
@@ -3266,6 +3390,7 @@ function drawGameplay() {
       if (g.phase !== 'end') drawRiver(g, p.seat, pos, L)
     })
   }
+  let advice,usesLeft
   if (g.phase === 'build') {
     drawBuild(g, L, me)
   } else if (g.phase === 'end') {
@@ -3274,8 +3399,8 @@ function drawGameplay() {
   } else {
     drawMyArea(g, L, me)
     const offline=netDown || reconnecting
-    const usesLeft=!offline && !me.delegated && drawActionButtons(g,L,me)
-    const advice = !offline && selectionHint(g,me)
+    usesLeft=!offline && !me.delegated && drawActionButtons(g,L,me)
+    advice = !offline && selectionHint(g,me)
     if(!usesLeft && !advice)drawNamePlate(8,GH-L.th-60,Math.min(125,L.cx-115),me,g)
     // 状态提示
     const myTurn = g.phase === 'play' && g.turn === me.seat
@@ -3309,7 +3434,12 @@ function drawGameplay() {
     } else {
       if (advice) {
         drawWaits(L,advice,usesLeft)
-      } else fitText(tip, L.cx, GH - L.th - 14, GW-208, 12, g.phase==='call'?C.text:myTurn ? C.accent : C.sub, 'center')
+      } else if(!selected && !drag){
+        const active=myTurn||me.options
+        const text=active && myTurn && !notice && !offline && g.skills && !me.delegated && !me.noWin && !me.riichi && !me.magic?.lock ?
+          (riichiMode?'立直 · 选择听牌后的舍牌':'轮到你出牌  ·  再点同一张或上滑打出'):tip
+        fitText(text,L.cx,GH-L.th-19,GW-188,13,active?C.accent:C.text,'center',active?'bold':'')
+      }
       if (me.furiten) button(GW-89,GH-L.th-27,78,19,'振听原因',()=>{overlay='details'},{fg:C.danger,size:12})
     }
   }
@@ -3317,9 +3447,14 @@ function drawGameplay() {
     if (g.mode!==2) {
       button(L.sortX,6,L.sort,32,L.compact?'理牌':'一键理牌',()=>sortHand(g),{size:13,fg:C.bg,bg:C.accent})
       if(g.skills){
-        const lock=me.magic.lock
-        button(40,81,98,32,lock?'强锁 · '+(lock<0?'至局末':lock+'巡'):'技能 · '+g.skills.funds,openSkills,
-          {size:13,fg:lock?C.danger:C.accent,bg:C.card,border:lock?C.danger:C.line})
+        const lock=me.magic.lock, marks=g.skills.marks, last=marks[marks.length-1]
+        const info=lock?'强锁 · '+lock+' 巡':(g.settings.economy==='B'?'点棒 ':'技力 ')+g.skills.funds
+        const w=Math.min(122,L.sideWidth)
+        button(38,82,w,34,info+' ›',openSkills,{size:14,weight:'bold',fg:lock?C.danger:C.accent,bg:C.card,border:lock?C.danger:C.line})
+        if(last && !advice && !usesLeft){
+          const note=POS_NAME[posOf(g,last.target)]+' '+(last.red?'赤':'')+tileName(last.t)+(marks.length>1?' 等 '+marks.length+' 张':'')
+          fitText('已查 '+note,38,GH-L.th-77,L.sideWidth,13,C.mint,'left','bold')
+        }
       }
       if(g.settings.washizu) button(42,81,69,30,'明牌总览',()=>{overlay='exposed'},{size:14,fg:C.accent})
     }
@@ -3445,6 +3580,9 @@ wx.onTouchStart(e => {
   cancelGesture()
   const t = touchPoint(e)
   if (!t || inputState) return
+  // 弹层切换后原位置可能变成手牌或另一个按钮。只拦快速落在原点的后续触摸。
+  if (screen==='gameplay' && skillTap && Date.now()<skillTap.until &&
+      Math.hypot(t.clientX-skillTap.x,t.clientY-skillTap.y)<32)return
   lastTouchY = t.clientY
   if (!overlay && screen === 'gameplay' && gameState && gameState.phase === 'build' && !busy && !meOf(gameState).buildDone) {
     const hit = buildHit(t)
@@ -3520,7 +3658,14 @@ wx.onTouchEnd(e => {
     press = null
     const t = touchPoint(e)
     if (t && tap.screen === screen && (screen !== 'gameplay' || tap.version === moveStamp(gameState)) &&
-        Math.hypot(t.clientX - tap.x, t.clientY - tap.y) <= 8) tap.r.onClick()
+        Math.hypot(t.clientX - tap.x, t.clientY - tap.y) <= 8) {
+      const wasSkills=overlay==='skills', draft=skillDraft
+      tap.r.onClick()
+      if(wasSkills!== (overlay==='skills') || wasSkills && draft!==skillDraft){
+        skillTap={x:tap.x,y:tap.y,until:Date.now()+320}
+        regions=[]
+      }
+    }
     return
   }
   if (!drag) return

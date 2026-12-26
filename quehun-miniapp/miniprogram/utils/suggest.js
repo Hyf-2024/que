@@ -14,6 +14,8 @@ function remaining(g, me) {
     p.melds.forEach(m => m.tiles.forEach(take))
     if (p.seat!==me.seat && p.visibleHand) p.visibleHand.forEach(tile=>{ if(tile) take(tile) })
   }
+  // 私有视图只带本人仍有效的侦察标记。离手后由牌河、副露或未知区接管。
+  if (g.meSeat===me.seat) for(const mark of g.skills?.marks || []) take(mark)
   for (const t of g.doraIndicators || []) take({ t })
   return left
 }
