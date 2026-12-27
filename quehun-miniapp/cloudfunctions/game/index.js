@@ -450,9 +450,17 @@ function startMatch(g){
   dealRound(g)
 }
 
+// 扣点桌遇到公开改序事件就撤下旧快照，不重算、不追踪牌山。
+function expireTide(g){
+  if(g.settings.skill && g.settings.economy==='B'){
+    for(const p of g.players)if(p.magic?.tide)delete p.magic.tide
+  }
+}
+
 function useSkill(g,p,event){
   const effect=Skills.activate(g,p,event)
   if(!effect)return false
+  if(event.id==='swallow' || event.id==='reforge')expireTide(g)
   log(g,effect)
   Replay.event(g,'skill',p)
   const row=g.record?.[g.record.length-1]
@@ -503,6 +511,7 @@ function advanceTurn(g) {
 }
 function normalDraw(g,p){
   const drawn = g.settings.skill ? Skills.draw(g,p) : takeTile(g)
+  if(p.magic?.contractDraw)expireTide(g)
   if (!p.riichi) p.tempFuriten = false
   p.hand.push(drawn)
   p.drawnId = drawn.id
@@ -634,6 +643,7 @@ function drawRinshan(g, p) {
   const tile = g.settings.washizu ? takeTile(g) : g.settings.skill ? Skills.reserve(g) : g.deadWall[g.kanCount]
   if(!g.settings.skill && !g.settings.washizu)g.deadWall[g.kanCount]=g.wall.pop()
   if(p.magic)p.magic.contractDraw=false
+  expireTide(g)
   g.kanCount++
   p.hand.push(tile)
   p.drawnId = tile.id
@@ -745,6 +755,7 @@ function executeCall(g, pc) {
     p.melds.push({ type: 'kan', tiles: [tile].concat(got), from: w.discard.seat })
   }
   Skills.prune(g,p)
+  expireTide(g)
   if(g.settings.kuikae)p.forbidden=forbidden(pc.type,tile.t,M.typesOf(p.melds[p.melds.length-1].tiles))
   if (p.isBot && pc.type !== 'kan') p.botAvoid = pc.avoid
   // 牌河保留出牌记录，用标记避免在可见张数里重复计算被鸣走的牌。
@@ -1105,6 +1116,10 @@ function publicView(g, openid) {
     mine.melds = me.melds.map(m => ({ type: m.type, tiles: m.tiles.map(t => ({ t: t.t, red: !!t.red })), from: m.from }))
     mine.jikaze = jikazeOf(g, me.seat)
     const myTurn = g.phase === 'play' && g.turn === me.seat
+    if(myTurn && g.settings.economy==='B' && me.drawnId!=null && !me.rinshan &&
+      (view.skills?.tide || view.skills?.items.some(x=>x.id==='tide' && !x.reason))){
+      view.skills.tideGuide=botStrategy(g,me).tideGuide()
+    }
     mine.canNorth=!!northTile(g,me)
     mine.forbidden=me.forbidden||[]
     mine.canAbortNine = canAbortNine(g,me)

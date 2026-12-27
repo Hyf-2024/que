@@ -1,4 +1,4 @@
-// node scripts/loadout-arena.js 首种子 种子数 A|B 输出.json [并行数] [full|quick|natural|cycle]
+// node scripts/loadout-arena.js 首种子 种子数 A|B 输出.json [并行数] [full|quick|natural|cycle|tide]
 // 使用真实服务端发牌、技能、响应、计分和人机。观察器只采样，不向决策函数传送真值。
 const fs=require('node:fs')
 const assert=require('node:assert/strict')
@@ -12,7 +12,7 @@ const M=require('../cloudfunctions/game/mahjong')
 const Bot=require('../cloudfunctions/game/bot')
 const extra=S.pool.slice(6)
 const [first,size,economy,file,threads='3',suite='full']=process.argv.slice(2)
-assert(['A','B'].includes(economy) && ['full','quick','natural','cycle'].includes(suite))
+assert(['A','B'].includes(economy) && ['full','quick','natural','cycle','tide'].includes(suite))
 assert(Number.isSafeInteger(+first) && Number.isSafeInteger(+size) && +size>0 && Number.isInteger(+threads) && +threads>0)
 function random(seed){
   let n=seed>>>0
@@ -21,6 +21,16 @@ function random(seed){
     let z=Math.imul(n^n>>>15,n|1)
     z^=z+Math.imul(z^z>>>7,z|61)
     return ((z^z>>>14)>>>0)/4294967296
+  }
+}
+// 每个种子只复用完全相同的向听数输入。照常重跑每个禁用半庄，不缓存人机决策或局面。
+const distances=new Map()
+if(suite==='tide'){
+  const shanten=M.shantenOf
+  M.shantenOf=(types,count)=>{
+    const key=String.fromCharCode(count||0,...types)
+    if(!distances.has(key))distances.set(key,shanten(types,count))
+    return distances.get(key)
   }
 }
 let audit,order
@@ -226,12 +236,12 @@ function play(seed,format,orders,rotation,off,expected){
 function sample(seed,orders,rotation){
   const modes={}
   let matches=0,hands=0
-  for(const format of ['classic','free','arena']){
+  for(const format of suite==='tide'?['free','arena']:['classic','free','arena']){
     const seats=play(seed,format,orders,rotation)
     matches++
     hands+=seats[0].hands
     const comparisons=[]
-    if(suite!=='natural')for(const id of ['scout',...extra]){
+    if(suite!=='natural')for(const id of suite==='tide'?['tide']:['scout',...extra]){
       const owned=seats.flatMap((x,i)=>x.ids.includes(id)?[i]:[])
       if((suite==='quick'||suite==='cycle') && owned.length>1){
         owned.sort((a,b)=>(a+4-rotation)%4-(b+4-rotation)%4)
@@ -242,7 +252,7 @@ function sample(seed,orders,rotation){
         const off=others[i]
         hands+=off.hands
         matches++
-        comparisons.push({i,id,net:off.net,rank:off.rank,deal:off.deal,hands:off.hands,
+        comparisons.push({i,id,...(suite==='tide'?{first:i===owned[(seed>>>2)%owned.length]}:{}),net:off.net,rank:off.rank,deal:off.deal,hands:off.hands,
           ...(id==='market'?{table:others.map(x=>x.net)}:{})})
       }
     }
@@ -252,6 +262,7 @@ function sample(seed,orders,rotation){
 }
 if(process.send){
   process.on('message',seed=>{
+    distances.clear()
     const orders=[]
     const rows=Array.from({length:suite==='cycle'?4:1},(_,r)=>sample(seed,orders,r))
     if(suite==='cycle')for(const format of ['classic','free','arena']){
@@ -273,9 +284,10 @@ if(process.send){
     child.on('message',r=>{
       groups[r.seed-first]=r.rows
       dispatch()
-      if(++done===+size){
+      if(++done%32===0 && suite==='tide')console.log(new Date().toISOString(),done,'of',+size)
+      if(done===+size){
         const data=groups.flat()
-        fs.writeFileSync(file,JSON.stringify({economy,suite,first:+first,data})+'\n')
+        fs.writeFileSync(file,JSON.stringify({economy,suite,first:+first,data})+'\n',suite==='tide'?{flag:'wx'}:{})
         console.log(file,done,'seeds',data.reduce((s,x)=>s+x.matches,0),'matches',
           data.reduce((s,x)=>s+x.hands,0),'hands')
       }

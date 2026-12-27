@@ -3189,6 +3189,18 @@ function openSkills(){
   skillDraft=null
   overlay='skills'
 }
+function tideHint(skills){
+  const g=skills?.tideGuide
+  if(!g)return ''
+  const face=t=>(t.red?'赤':'')+tileName(t.t)
+  if(g.kind==='forced')return '只能摸切，建议省下点棒'
+  if(g.kind==='before')return g.other?
+    '常规打'+face(g.usual)+'，也可打'+face(g.other)+'换听口':'暂时不易换听口，建议先留点棒'
+  const now=face(g.cut)
+  const cut=g.kind==='keep'?'仍可打'+now:g.kind==='shape'?'打'+now+'留进张':
+    (g.riichi?'可立直打':'可打')+now+(g.furiten?' · 振听限自摸':'')
+  return '预计'+face(skills.tide)+' · '+cut+' · 可能改序'
+}
 function drawSkills(g,me){
   const menu=g.skills
   if(!menu)return
@@ -3327,7 +3339,12 @@ function drawSkills(g,me){
     })
     ready=d.ids.length===n
   }else if(d.id==='tide' || d.id==='market' || d.id==='swallow'){
-    fitText(blocked || '只在本人界面显示预计下一摸',mid,top+gap,w,18,C.accent,'center')
+    const hint=d.id==='tide' && tideHint(menu)
+    if(hint && !blocked){
+      fitText(hint,mid,top+gap*.72,w,19,C.accent,'center','bold')
+      fitText(menu.tideGuide.buy?'有不同进张路线，可考虑付费再决定':'改打机会有限，取消不扣点',
+        mid,top+gap*1.32,w,15,C.sub,'center')
+    }else fitText(blocked || '只在本人界面显示预计下一摸',mid,top+gap,w,18,C.accent,'center')
   }else if(d.id==='reforge'){
     const prices=item.cost.map((v,i)=>(i+1)+' 张  '+v)
     prices.forEach((s,i)=>drawText(s,mid+(i-1)*w*.27,top+gap*.5,16,i>=item.max?C.sub:d.ids.length===i+1?C.accent:C.text,'center','bold'))
@@ -3625,12 +3642,12 @@ function drawGameplay() {
         const adviceNote=selected?Coach.scoutNote(g,me,selected.t,waitInfo,riichiMode):''
         const clue=near?POS_NAME[posOf(g,near.target)]+' · '+waitInfo.danger.hint:''
         const note=escaping?(selectedTileId===me.drawnId?'打摸牌 · 立即解锁':'留摸牌 · 下巡摸切'):
-          [clue,adviceNote].filter(Boolean).join('  ')
-        if(note)fitText(note,L.cx,GH-L.th-25,Math.min(210,L.cx-90),14,C.accent,'center','bold')
+          [clue,adviceNote].filter(Boolean).join('  ') || (g.skills?.tide && tideHint(g.skills))
+        if(note)fitText(note,L.cx,GH-L.th-(g.skills?.tideGuide?38:25),Math.min(210,L.cx-90),14,C.accent,'center','bold')
       } else if(!selected && !drag){
         const active=myTurn||me.options
         const text=active && myTurn && !notice && !offline && g.skills && !me.delegated && !me.noWin && !me.riichi && !me.magic?.lock ?
-          (riichiMode?'立直 · 选择听牌后的舍牌':'轮到你出牌  ·  再点同一张或上滑打出'):tip
+          (g.skills.tide && tideHint(g.skills) || (riichiMode?'立直 · 选择听牌后的舍牌':'轮到你出牌  ·  再点同一张或上滑打出')):tip
         fitText(text,L.cx,GH-L.th-19,GW-188,13,active?C.accent:C.text,'center',active?'bold':'')
       }
       if (me.furiten) button(GW-89,GH-L.th-27,78,19,'振听原因',()=>{overlay='details'},{fg:C.danger,size:12})
@@ -3644,7 +3661,7 @@ function drawGameplay() {
         const info=escaping?'解围选牌':lock?'强锁 · '+lock+' 巡':(g.settings.economy==='B'?'点棒 ':'技力 ')+g.skills.funds
         const w=Math.min(122,L.sideWidth)
         button(38,82,w,34,info+' ›',openSkills,{size:14,weight:'bold',fg:lock?C.danger:C.accent,bg:C.card,border:lock?C.danger:C.line})
-        if(g.skills.tide && !advice && !usesLeft){
+        if(g.skills.tide && !advice && !usesLeft && !g.skills.tideGuide){
           const t=g.skills.tide
           fitText('预计 '+(t.red?'赤':'')+tileName(t.t)+' · 可能变化',38,GH-L.th-77,L.sideWidth,13,C.mint,'left','bold')
         }else if(last && !advice && !usesLeft){

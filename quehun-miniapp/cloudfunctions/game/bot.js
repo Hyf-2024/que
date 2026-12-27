@@ -199,7 +199,7 @@ function strategy(p, table) {
     return value
   }
 
-  function select(hand, melds, avoid=[], compareDraws=false) {
+  function select(hand, melds, avoid=[], compareDraws=false, collect) {
     const counts = M.countsOf(hand)
     const seen = new Set(), candidates=[]
     let best,plain
@@ -229,8 +229,9 @@ function strategy(p, table) {
       candidates.push(candidate)
       if (!best || candidate.cost < best.cost) best = candidate
     }
-    // 听潮是一次快照。仅在牌形接近且尚未听牌时保留能用上预计摸牌的搭子。
-    if(compareDraws && table.skills?.tide && !threats.length && plain?.sh>=1){
+    if(collect)collect.push(...candidates)
+    // 独立技力桌沿用原先的搭子比较。扣点桌在普通选牌完成后单独评估。
+    if(compareDraws && table.economy!=='B' && table.skills?.tide && !threats.length && plain?.sh>=1){
       const peek=table.skills.tide
       let value=-Infinity,chosen
       for(const c of candidates){
@@ -291,6 +292,73 @@ function strategy(p, table) {
     return {tileId:keep?best.tile.id:p.drawnId,urgent:safer || improve,sh:forced.sh}
   }
 
+  // B 桌优先把信息留给能换听口的选择。付费前只对手牌和可见余量枚举。
+  function tidePlan(){
+    const choices=[]
+    const base=select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true,choices)
+    if(!base)return
+    const paid=table.skills.tide
+    const fee=table.skills.items.find(x=>x.id==='tide').cost
+    const routes=new Map()
+    const closedHand=closed(p.melds)
+    const points=p.score-(paid?0:fee)
+    for(const c of choices){
+      if(c.sh!==0 || !c.outs || c.furiten && !closedHand)continue
+      if(threats.length && safe(c.tile.t)<threats.length)continue
+      const rest=p.hand.filter(x=>x!==c.tile)
+      for(const t of c.waits){
+        if(!left[t] || paid && t!==paid.t)continue
+        const tile=paid || {t}
+        const riichi=closedHand && points>=1000
+        const sc=M.score({handTiles:rest.concat(tile),handTypes:M.typesOf(rest).concat(t),melds:p.melds,
+          winTile:t,tsumo:true,dealer:jikaze===0,ctx:{mode,bakaze,jikaze,fantaan,riichi,ippatsu:riichi,doraIndicators:indicators}})
+        if(sc.han<minHan || !sc.yaku.some(y=>y.name!=='宝牌'))continue
+        const value=jikaze===0 ? sc.payments.tsumoAll*3 : sc.payments.tsumoDealer+2*sc.payments.tsumoNon
+        if(c.furiten && (value<5200 || threats.length || base.waits.includes(t)))continue
+        const old=routes.get(t)
+        if(!old || value>old.value || value===old.value && c.cost<old.choice.cost)routes.set(t,{value,choice:c})
+      }
+    }
+    let extra=0
+    for(const [t,r] of routes)if(!base.waits.includes(t))extra+=left[t]*r.value
+    const unseen=left.reduce((a,b)=>a+b,0)
+    // 未见牌不是牌山。以会发生鸣牌、改摸或提前和牌为由给增量打折，
+    // 还要扣除常规听口原有的获胜机会。系数是决策权重，不代表实际命中率。
+    const discount=opponents.some(q=>q.open>=2 || q.wind!=null) ? .38 : .48
+    const guard=table.late && opponents.some(q=>p.score>=q.score && p.score-q.score<=fee)
+    const buy=!guard && points>=1000 && extra*discount>fee*unseen
+    const alternative=[...routes.values()].find(r=>r.choice.tile.t!==base.tile.t)?.choice
+    const exact=paid && routes.get(paid.t)
+    let choice=exact?.choice || base
+    if(paid && !exact && base.sh===1 && !threats.length){
+      // 只在同向听且不多拆宝牌的路线中寻找能转入活听的形状。
+      let best=-Infinity
+      for(const c of choices){
+        if(c.sh!==1 || c.cost>base.cost+6 || bonus(c.tile)>bonus(base.tile))continue
+        const after=p.hand.filter(x=>x!==c.tile).concat(paid)
+        if(shanten(M.typesOf(after),p.melds.length)!==0)continue
+        const next=select(after,p.melds)
+        if(!next?.outs || next.furiten || next.waits.includes(c.tile.t))continue
+        const worth=next.outs*2-c.cost
+        if(worth>best){best=worth;choice=c}
+      }
+    }
+    return {base,buy,choice,alternative,exact}
+  }
+
+  // 私有视图只给本座可操作的牌面。未付费时只谈手牌分支，不返回任何预测。
+  function tideGuide(){
+    if(p.riichi || p.magic.lock)return {kind:'forced'}
+    const plan=tidePlan()
+    if(!plan)return
+    const face=c=>({t:c.tile.t,red:!!c.tile.red})
+    const {base,choice,alternative,buy,exact}=plan
+    const usual=face(base)
+    if(!table.skills.tide)return {kind:'before',usual,other:alternative?face(alternative):null,buy}
+    return {kind:exact?'wait':choice!==base?'shape':'keep',usual,cut:face(choice),
+      furiten:choice.furiten,riichi:!!exact && closed(p.melds) && p.score>=1000}
+  }
+
   function discard() {
     if (mode===2) {
       if(easy)return {tileId:p.queue[0]?.id}
@@ -302,9 +370,10 @@ function strategy(p, table) {
     }
     if (p.magic?.escaping)return {tileId:escape().tileId}
     if (p.riichi || p.magic?.lock) return {tileId:p.drawnId}
-    const best = select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true) || select(p.hand,p.melds,p.forbidden)
+    const plan=table.economy==='B' && table.skills?.tide && p.drawnId!=null && !p.rinshan ? tidePlan() : null
+    const best = plan?.choice || select(p.hand,p.melds,p.forbidden?.length?p.forbidden:p.botAvoid,true) || select(p.hand,p.melds,p.forbidden)
     return {tileId:best?.tile.id, riichi:!!best && !p.magic?.forced && closed(p.melds) && p.score>=1000 &&
-      best.outs>0 && !best.furiten && table.wallCount>=4 && !(protect && threats.length && best.outs<4) && !waitQuietly(best)}
+      best.outs>0 && (!best.furiten || !!plan?.exact) && table.wallCount>=4 && !(protect && threats.length && best.outs<4) && !waitQuietly(best)}
   }
 
   function call(tile, opts) {
@@ -519,10 +588,12 @@ function strategy(p, table) {
         if(target && usefulChi(cash))
           return {id:'wind',target:target.seat}
       }
-      if(available('tide') && sh>=1 && sh<=2 && table.wallCount>=8 &&
-         (!cash || sh===1 && behind && table.late) && (!reserve || menu.funds-available('tide').cost>=4400) && flexible(sh))
+      if(!cash && available('tide') && sh>=1 && sh<=2 && table.wallCount>=8 &&
+         (!reserve || menu.funds-available('tide').cost>=4400) && flexible(sh))
         return {id:'tide'}
     }
+    if(cash && available('tide') && !p.riichi && !p.magic.lock &&
+        shanten(M.typesOf(p.hand),p.melds.length)===0 && tidePlan()?.buy)return {id:'tide'}
     if(modern){
       if(!available('scout') || p.riichi || p.magic.lock || table.wallCount<2)return
       const used=p.magic.uses.scout||0
@@ -559,6 +630,6 @@ function strategy(p, table) {
        !p.riichi && !p.magic.lock && (!p.magic.uses.scout || threats.length && p.magic.uses.scout<2))
       return {id:'scout',target:scout.seat,slot:scout.slots[scout.slots.length-1]}
   }
-  return {call,discard,kan,skill}
+  return {call,discard,kan,skill,tideGuide}
 }
 module.exports={strategy}

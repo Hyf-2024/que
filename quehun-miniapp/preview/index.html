@@ -46,6 +46,7 @@
   <a href="/?practice=rescue#skill">解围练习</a>
   <a href="/preview/compare.html" target="_blank" rel="noopener">报牌试听</a>
   <hr>单人练习 · 固定首局
+  <a href="/?practice=tide#skill">扣点听潮</a>
   <a href="/?practice=market#skill">暗市</a><a href="/?practice=wind#skill">借东风 / 听潮 / 封鸣</a>
   <a href="/?practice=swallow#skill">燕返</a><a href="/?practice=cicada#skill">金蝉脱壳</a>
   <hr>模拟场景
@@ -90,7 +91,7 @@ fitPreview()
 const handlers = {}
 let live=location.hash==='#skill'
 const session=crypto.randomUUID()
-const training={rescue:'解围',market:'暗市',wind:'借东风',swallow:'燕返',cicada:'金蝉脱壳'}
+const training={tide:'扣点听潮',rescue:'解围',market:'暗市',wind:'借东风',swallow:'燕返',cicada:'金蝉脱壳'}
 const kind=new URLSearchParams(location.search).get('practice')
 const practice=live && Object.hasOwn(training,kind)?kind:''
 if(practice){
@@ -115,7 +116,7 @@ async function startSkill(){
   }
   const query=new URLSearchParams(location.search)
   const {roomId}=await room({action:'create',mode:4,profile:{nickname:'我'},
-    settings:{skill:true,format:practice?(practice==='rescue'?'classic':'free'):query.get('format'),economy:query.get('economy'),rescue:!!practice || query.get('rescue')==='1',thinkTime:practice?60:30}})
+    settings:{skill:true,format:practice?(practice==='rescue'?'classic':'free'):query.get('format'),economy:practice==='tide'?'B':query.get('economy'),rescue:!!practice || query.get('rescue')==='1',thinkTime:practice?60:30}})
   for(let seat=1;seat<4;seat++)await room({action:'addBot',roomId,seat})
   app.setRoom(await room({action:'start',roomId}))
   app.enterGame()
