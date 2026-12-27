@@ -5,7 +5,7 @@
 日麻对局：**建房（双人十七步 / 3 人 / 4 人 / 瓦西子麻将 / 技能麻将）→ 每局设置（含番缚）→ 邀请好友或添加人机 → 横屏牌桌对局 → 番型查询**。
 后端采用微信云开发（云函数 `room` + `game`），无需自备服务器。
 
-新增 [技能麻将、调平证据与八套报牌](../docs/skill-mahjong.md)。运行 `node preview/server.js` 后进入 [本机实战](http://127.0.0.1:8787/#skill)。技能桌需要同版本房间、牌局云函数与客户端。本次未部署。
+[经典技能与八套报牌](../docs/skill-mahjong.md) · [自由搭配、随机竞技、六项新技能与实测](../docs/skill-loadouts.md)。运行 `node preview/server.js` 后进入 [本机实战](http://127.0.0.1:8787/#skill)。技能桌需要同版本房间、牌局云函数与客户端。本次未部署。
 
 ## 第 11 版使用说明
 
@@ -155,6 +155,7 @@ node scripts/sim-game.js 4 5   # 随机机器人整局冒烟：4 人 5 局（mod
 | --- | --- |
 | `tests/v10.test.js` | 多人响应、统一计时、结算亮牌、第五张假听、禁止食替、拔北、理牌乱序、托管、回放隐私与本地统计 |
 | `tests/settlement.test.js` | 途中流局、振听、抢杠、立直棒、并发确认和两分钟超时 |
+| `tests/loadout.test.js`、`tests/skill-interactions.test.js` | 选技、暗市、六技交互与计费、断线、终局再来和单人练习 |
 | `tests/skills.test.js` | 五技与解围、计费和回退、模式说明、时机、信息隔离、技能重置 |
 | `tests/skill-voice.test.js` | 五套 MP3 资源、偏好、播放中断和回退 |
 | `tests/voice.test.js` | 两套音色、音频格式、动作播报顺序、重复推送和语音开关 |

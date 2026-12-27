@@ -229,6 +229,22 @@ function strategy(p, table) {
       candidates.push(candidate)
       if (!best || candidate.cost < best.cost) best = candidate
     }
+    // 听潮是一次快照。仅在牌形接近且尚未听牌时保留能用上预计摸牌的搭子。
+    if(compareDraws && table.skills?.tide && !threats.length && plain?.sh>=1){
+      const peek=table.skills.tide
+      let value=-Infinity,chosen
+      for(const c of candidates){
+        if(c.sh!==plain.sh || c.base>plain.base+7 || bonus(c.tile)>bonus(plain.tile) || !c.viable)continue
+        const after=hand.filter(x=>x!==c.tile).concat(peek)
+        if(shanten(M.typesOf(after),melds.length)>=plain.sh)continue
+        // 仅用当时买到的快照模拟下次舍牌。比较有效待牌，排除按此次切牌会振听的路线。
+        const projected=select(after,melds)
+        if(!projected?.viable || projected.furiten || projected.waits.includes(c.tile.t))continue
+        const score=projected.outs*2-projected.cost*.25-c.cost
+        if(score>value){value=score;chosen=c}
+      }
+      if(chosen)return chosen
+    }
     if(compareDraws && !hard && !easy && marks.length){
       const informed=scoutChoice(candidates,hand,melds,plain)
       if(informed)return informed
@@ -342,6 +358,91 @@ function strategy(p, table) {
     }
     return null
   }
+  // 摸牌前只能估算公开河牌，不能比较将摸到的牌。
+  function recover(menu,cash){
+    const base=evaluate(p.hand,p.melds)
+    if(!base.sh || cash && (base.sh>1 || p.score<3000))return
+    let best,score=-Infinity
+    for(const river of menu.recent){
+      const old=p.discards[river]
+      const hand=p.hand.concat(old)
+      if(shanten(M.typesOf(hand),p.melds.length)>=base.sh)continue
+      const next=select(hand,p.melds)
+      if(!next || next.tile===old || next.sh>=base.sh || next.furiten || !next.viable)continue
+      if(threats.length && safe(next.tile.t)<threats.length && next.sh>0)continue
+      const value=next.outs+bonus(old)*4-next.cost
+      if(value>score){best={id:'swallow',river};score=value}
+    }
+    return best
+  }
+
+  // 按实际将打出的牌估算能吃进多少张。只纳入能降向听、可合法跟打且有役路的吃法。
+  function usefulChi(cash){
+    const chosen=discard()
+    if(chosen.riichi)return false
+    const rest=p.hand.filter(t=>t.id!==chosen.tileId)
+    const before=shanten(M.typesOf(rest),p.melds.length)
+    if(before<1 || before>2)return false
+    // B 桌每次都要付点。只为已开门或能马上听牌的明确役路买借吃。
+    if(cash && (before!==1 || !p.melds.length && rest.some(t=>!simple(t.t)) ||
+       table.late && lead>=3900))return false
+    const minimum=cash?8:6
+    let outs=0
+    for(let t=0;t<27;t++){
+      if(!left[t])continue
+      for(const run of M.chiOptions(M.typesOf(rest),t,4)){
+        const hand=rest.slice()
+        const tiles=run.map(v=>v===t?{t}:hand.splice(hand.findIndex(x=>x.t===v),1)[0])
+        const melds=p.melds.concat({type:'chi',tiles})
+        if(shanten(M.typesOf(hand),melds.length)>=before)continue
+        const avoid=[t]
+        if(t!==run[1]){
+          const edge=t===run[0]?t+3:t-3
+          if(Math.floor(edge/9)===Math.floor(t/9))avoid.push(edge)
+        }
+        const next=select(hand,melds,avoid)
+        if(!next || next.sh>=before || !next.viable || next.furiten || cash && next.outs<4)continue
+        outs+=left[t]
+        if(outs>=minimum)return true
+        break
+      }
+    }
+    return false
+  }
+  function flexible(sh){
+    const first=select(p.hand,p.melds)
+    if(!first || first.sh!==sh)return false
+    const other=select(p.hand,p.melds,[first.tile.t])
+    return other?.sh===sh && other.viable && other.base<=first.base+7 &&
+      bonus(other.tile)<=bonus(first.tile) && (simple(first.tile.t)||simple(other.tile.t))
+  }
+
+  function insure(available,cash){
+    const threatsNow=opponents.filter(q=>q.riichi || q.open>=3)
+    const alert=threatsNow.length || closing && opponents.some(q=>q.open>=2)
+    const test=available('cicada') && alert && (!cash || threatsNow.length && p.score>=2000)
+    const callers=opponents.filter(q=>!q.riichi && (q.wind===p.seat || q.open>=2))
+    const seal=available('seal') && callers.length && (!cash || closing && lead>=0)
+    if(!test && !seal)return
+    const primary=discard()
+    const tile=p.hand.find(t=>t.id===primary.tileId)
+    if(!tile)return
+    if(test && (!threatsNow.length || threatsNow.some(q=>!q.river.includes(tile.t))) &&
+        (!cash || threatsNow.some(q=>q.riichi && !q.river.includes(tile.t) &&
+          (simple(tile.t) && lines(tile.t,q)>0 || exposure(tile.t)>1)))){
+      const safer=p.hand.filter(t=>t.t!==tile.t && !p.forbidden?.includes(t.t))
+      const danger=t=>threatsNow.reduce((n,q)=>n+Number(!q.river.includes(t.t)),0)*5+
+        risk(t.t)+Number(simple(t.t))+left[t.t]/4+exposure(t.t)
+      safer.sort((a,b)=>danger(a)-danger(b)||bonus(a)-bonus(b))
+      if(safer.length && danger(safer[0])<danger(tile) && !primary.riichi)
+        return {id:'cicada',ids:[tile.id,safer[0].id]}
+    }
+    if(seal && !primary.riichi && callers.some(q=>!q.river.includes(tile.t) &&
+       (tile.t<27 && (q.wind===p.seat || (q.seat-p.seat+4)%4===1) ||
+        left[tile.t]>=2 && (honors.includes(tile.t) || bonus(tile)))))
+      return {id:'seal',ids:[tile.id]}
+  }
+
   // 与真人共用技能菜单。只以可见牌估算进张、目标威胁及点差。
   function skill(){
     const menu=table.skills
@@ -350,6 +451,7 @@ function strategy(p, table) {
     if(!menu.items.some(it=>!it.reason))return
     const cash=table.economy==='B', behind=lead<=-6000
     const pay=(!cash || (p.score>7000 && (behind || table.late && lead<0)))
+    if(available('swallow'))return recover(menu,cash)
     if(available('rescue') && (!cash || p.score>1200)){
       const choice=escape()
       // 尾巡只为当前避险或改善牌形付费。安稳听牌时保留费用。
@@ -358,6 +460,10 @@ function strategy(p, table) {
     }
     if(available('pact') && table.wallCount>=4 && (!cash || pay && menu.remaining>=3 &&
        (!modern || table.wallCount>=16 && table.late)))return {id:'pact'}
+    if(available('cicada') || available('seal')){
+      const protection=insure(available,cash)
+      if(protection)return protection
+    }
     const targets=menu.targets.map(t=>({...t,...opponents.find(o=>o.seat===t.seat)}))
     // 末局先看能否跨过相邻名次，避免只要有人领先就锁同一人。
     const weight=q=>Number(q.dealer)*2+q.open*2+Number(q.riichi)*5+
@@ -403,6 +509,19 @@ function strategy(p, table) {
            (p.magic.draws>=2 || junk.length>=5) && (!cash || p.magic.draws>=3 && table.late))
           return {id:'reforge',ids:junk.slice(0,n).map(t=>t.id)}
       }
+    }
+    if(!threats.length && !p.riichi && !p.magic.lock && (available('wind') || available('tide'))){
+      const sh=shanten(M.typesOf(p.hand),p.melds.length)
+      if(available('wind') && sh>=1 && sh<=2 && table.wallCount>=6 &&
+         (p.melds.length || potential(p.hand,p.melds) || sh===1 && p.hand.filter(t=>!simple(t.t)).length<=2)){
+        const target=targets.filter(q=>!q.riichi && [1,2].includes((q.seat-p.seat+4)%4))
+          .sort((a,b)=>a.open-b.open || (a.seat-p.seat+4)%4-(b.seat-p.seat+4)%4)[0]
+        if(target && usefulChi(cash))
+          return {id:'wind',target:target.seat}
+      }
+      if(available('tide') && sh>=1 && sh<=2 && table.wallCount>=8 &&
+         (!cash || sh===1 && behind && table.late) && (!reserve || menu.funds-available('tide').cost>=4400) && flexible(sh))
+        return {id:'tide'}
     }
     if(modern){
       if(!available('scout') || p.riichi || p.magic.lock || table.wallCount<2)return

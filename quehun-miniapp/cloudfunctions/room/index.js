@@ -82,7 +82,8 @@ function sanitizeSettings(input, mode) {
   if (BUILD_TIMES.indexOf(Number(input.buildTime)) >= 0) s.buildTime = Number(input.buildTime)
   if(s.skill){
     s.economy=input.economy==='B'?'B':'A'
-    s.rescue=input.rescue===true
+    if(['free','arena'].includes(input.format))s.format=input.format
+    s.rescue=!s.format && input.rescue===true
     s.rounds='south'
     s.initialPoints=s.economy==='B'?40000:25000
     s.returnPoints=s.initialPoints+5000

@@ -12,6 +12,7 @@ function remaining(g, me) {
     if(p.north)left[30]=Math.max(0,left[30]-p.north)
     if (!pool || me.seat !== p.seat) p.discards.forEach(d => { if (!d.called) take(d) })
     p.melds.forEach(m => m.tiles.forEach(take))
+    if (p.seat!==me.seat && p.shown) take(p.shown)
     if (p.seat!==me.seat && p.visibleHand) p.visibleHand.forEach(tile=>{ if(tile) take(tile) })
   }
   // 私有视图只带本人仍有效的侦察标记。离手后由牌河、副露或未知区接管。

@@ -7,9 +7,36 @@ const previous = {...original,budget:6500,scout:1000,reforge:[2000,4500,6000],
 const previousDirect={...previous,scout:1500}
 // 单张重铸与回溯不能兼得。强锁后还可侦察一次并留出解围费。
 const tuned={...previous,scout:700,reforge:[3600,5000,6200],rollback:3000,pact:1000,
-  lock:4400,rescue:1000,staged:true,guard:true}
-const direct={...tuned,scout:100,reforge:[400,800,1300],rollback:500,pact:200,lock:800,rescue:200}
-const names = {scout:'侦察',reforge:'重铸',rollback:'回溯',pact:'岭上契约',lock:'强锁',rescue:'解围'}
+  lock:4400,rescue:1000,staged:true,guard:true,
+  swallow:3600,tide:1300,wind:1400,seal:1200,market:800,cicada:4000}
+const direct={...tuned,scout:100,reforge:[400,800,1300],rollback:500,pact:200,lock:800,rescue:200,
+  swallow:500,tide:100,wind:100,seal:100,market:100,cicada:200}
+const names = {scout:'侦察',reforge:'重铸',rollback:'回溯',pact:'岭上契约',lock:'强锁',rescue:'解围',
+  swallow:'燕返',tide:'听潮',wind:'借东风',seal:'封鸣',market:'暗市',cicada:'金蝉脱壳'}
+const pool=Object.keys(names)
+const custom=g=>g.settings.skill && ['free','arena'].includes(g.settings.format)
+function carries(g,p,id){
+  return custom(g) ? !!p.loadout?.includes(id) : pool.slice(0,g.settings.rescue?6:5).includes(id)
+}
+function exposed(p){
+  if(p.magic?.openId==null)return
+  const slot=p.hand.findIndex(t=>t.id===p.magic.openId)
+  if(slot!==-1)return {slot,t:p.hand[slot].t,red:!!p.hand[slot].red}
+}
+function recent(p){
+  const start=Math.max(0,p.discards.length-3)
+  return p.discards.slice(start).flatMap((t,i)=>t.called || t.riichi ? [] : [start+i])
+}
+function before(g,p){
+  return carries(g,p,'swallow') && !p.riichi && !locked(p) && !p.magic.uses.swallow &&
+    g.wall.length && balance(g,p)>=config(g).swallow && recent(p).length>0
+}
+function pay(g,p,id,cost){
+  if(g.settings.economy==='B')p.score-=cost
+  else p.magic.energy-=cost
+  p.magic.uses[id]=(p.magic.uses[id]||0)+1
+  p.magic.spent+=cost
+}
 function config(g){
   const cash=g.settings.economy==='B'
   if(g.settings.original)return original
@@ -37,6 +64,7 @@ function known(g,p){
 }
 function prune(g,owner){
   if(!g.settings.skill)return
+  if(owner.magic?.openId!=null && !exposed(owner))delete owner.magic.openId
   for(const q of g.players)if(q.magic.seen.length)
     q.magic.seen=q.magic.seen.filter(m=>m.target!==owner.seat || owner.hand.some(t=>t.id===m.id))
 }
@@ -48,7 +76,8 @@ function menu(g,p){
   const targets=g.players.filter(q=>q!==p).map(q=>{
     const reason=q.riichi?'已立直':locked(q)?'受锁中':c.guard && q.magic.victim?'本局已受锁':''
     const seen=marks.filter(x=>x.target===q.seat)
-    const slots=Array.from({length:q.hand.length},(_,i)=>i).filter(i=>!seen.some(x=>x.slot===i))
+    const shown=exposed(q)
+    const slots=Array.from({length:q.hand.length},(_,i)=>i).filter(i=>i!==shown?.slot && !seen.some(x=>x.slot===i))
     const scan=Math.min(2,slots.length,Math.max(0,4-seen.length))
     return {seat:q.seat,lock:!reason,reason,slots,scan}
   })
@@ -61,21 +90,30 @@ function menu(g,p){
     rollback:exchange || (!river.length?'无可换河牌':''),
     pact:!p.riichi?'需先立直':!remaining?'岭上已空':!g.wall.length?'牌山已空':'',
     lock:m.draws<2?'第 2 次摸牌起':!targets.some(x=>x.lock)?'无可锁目标':'',
-    rescue:!locked(p)?'未受锁':m.lock===1?'本巡后解除':''
+    rescue:!locked(p)?'未受锁':m.lock===1?'本巡后解除':'',
+    market:m.marketResult || '仅开局交换',
+    swallow:g.phase==='before' && g.turn===p.seat?'':exchange || (recent(p).length?'正常摸牌前':'近三张无可取牌'),
+    tide:g.wall.length<4?'不足四张':m.pact?'契约改摸中':'',
+    wind:exchange || (g.wall.length<2?'余牌不足':''),
+    seal:!g.wall.length?'末张不可鸣牌':'',
+    cicada:exchange || (p.hand.filter(t=>!p.forbidden?.includes(t.t)).length<2?'需两张可打牌':'')
   }
   const items=[]
-  for(const id of Object.keys(names)){
-    if(id==='rescue' && !g.settings.rescue)continue
-    const cost=c[id], used=id==='lock'?Number(!!p.lockUsed):m.uses[id]||0
+  for(const id of pool){
+    if(!carries(g,p,id))continue
+    const once=id==='lock'||id==='cicada'
+    const cost=c[id], used=once?Number(id==='lock'?!!p.lockUsed:!!p.cicadaUsed):m.uses[id]||0
     const left=id==='scout'?null:1-used
     const limit=c.staged?Math.min(3,m.draws):3
     const max=id==='reforge'?Math.min(limit,g.wall.length,p.hand.length,cost.filter(n=>n<=funds).length):0
     const price=Array.isArray(cost)?cost[0]:cost
-    const reason=left===0?(id==='lock'?'半庄已用':'本局已用'):window || blocked[id] ||
+    const reason=left===0?(once?'半庄已用':'本局已用'):
+      (id!=='swallow' && id!=='market' && window) || blocked[id] ||
       (funds<price?'还差 '+(price-funds):'')
     items.push({id,name:names[id],cost,left,max,reason})
   }
-  return {items,targets,river,marks,funds,remaining,duration:c.duration,budget:c.budget,escaping:!!m.escaping}
+  return {items,targets,river,marks,funds,remaining,duration:c.duration,budget:c.budget,escaping:!!m.escaping,
+    ...(custom(g)?{recent:recent(p),tide:g.phase!=='end' && m.tide || null,marketResult:m.marketResult||''}:{})}
 }
 function activate(g,p,e){
   if(!g.settings.skill || !p.magic || g.players[p.seat]!==p)return
@@ -86,6 +124,37 @@ function activate(g,p,e){
   let cost=item.cost
   const effect={type:'skill',seat:p.seat,skill:e.id,name:item.name}
   switch(e.id){
+    case 'swallow': {
+      if(!before(g,p) || !recent(p).includes(e.river))return
+      const old=p.discards[e.river]
+      // 河牌只留下打牌历史。实体再打出被鸣时不能误标到历史记录上。
+      p.discards[e.river]={t:old.t,red:!!old.red,called:true,returned:true}
+      p.hand.push(old)
+      m.openId=old.id
+      m.forced=true
+      g.phase='play'
+      effect.returned=e.river
+      break
+    }
+    case 'tide': {
+      const t=g.wall[3]
+      m.tide={t:t.t,red:!!t.red}
+      break
+    }
+    case 'wind':
+      if(!target || ![1,2].includes((target.seat-p.seat+4)%4))return
+      m.wind=effect.target=target.seat
+      break
+    case 'seal':
+    case 'cicada': {
+      const ids=e.ids
+      const count=e.id==='seal'?1:2
+      if(!Array.isArray(ids)||ids.length!==count||new Set(ids).size!==count ||
+         !ids.every(id=>p.hand.some(t=>t.id===id && !p.forbidden?.includes(t.t)) &&
+           (!(p.riichi || locked(p)) || id===p.drawnId)))return
+      if(count===2)p.cicadaUsed=true
+      break
+    }
     case 'scout': {
       if(!target?.scan || !target.slots.includes(e.slot))return
       // 由服务端选择下一张未知牌，末尾回绕。客户端不能指定额外目标。
@@ -137,10 +206,7 @@ function activate(g,p,e){
       break
     default:return
   }
-  if(g.settings.economy==='B')p.score-=cost
-  else m.energy-=cost
-  m.uses[e.id]=(m.uses[e.id]||0)+1
-  m.spent+=cost
+  pay(g,p,e.id,cost)
   m.acted=true
   return {...effect,cost}
 }
@@ -178,4 +244,4 @@ function discarded(g,p,waits,tsumogiri){
   m.contractDraw=false
   prune(g,p)
 }
-module.exports={original,previous,tuned,direct,locked,reset,known,prune,menu,activate,reserve,draw,discarded}
+module.exports={names,pool,config,custom,carries,exposed,before,pay,balance,original,previous,tuned,direct,locked,reset,known,prune,menu,activate,reserve,draw,discarded}

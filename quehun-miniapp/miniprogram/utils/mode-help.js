@@ -1,14 +1,17 @@
 // 建房页和局内都用实际规则名称。价格在独立云函数与客户端之间由测试核对。
+const {formats,tips}=require('./loadout')
 const prices={
-  A:{budget:6500,scout:700,reforge:[3600,5000,6200],rollback:3000,pact:1000,lock:4400,rescue:1000,duration:3},
-  B:{scout:100,reforge:[400,800,1300],rollback:500,pact:200,lock:800,rescue:200,duration:3}
+  A:{budget:6500,scout:700,reforge:[3600,5000,6200],rollback:3000,pact:1000,lock:4400,rescue:1000,duration:3,
+    swallow:3600,tide:1300,wind:1400,seal:1200,market:800,cicada:4000},
+  B:{scout:100,reforge:[400,800,1300],rollback:500,pact:200,lock:800,rescue:200,duration:3,
+    swallow:500,tide:100,wind:100,seal:100,market:100,cicada:200}
 }
 const modes=[
   {value:2,label:'双人十七步',hint:'组听后限打 17 张'},
   {value:3,label:'三人麻将',hint:'去掉二至八万'},
   {value:4,label:'四人日麻',hint:'136 张争先和牌'},
   {value:'washizu',label:'四人瓦西子麻将',hint:'同牌三明一暗'},
-  {value:'skill',label:'技能麻将',hint:'四人共用五技池'}
+  {value:'skill',label:'技能麻将',hint:'经典 / 搭配 / 竞技'}
 ]
 function guide(mode,s){
   if(mode===2)return [
@@ -42,15 +45,18 @@ function guide(mode,s){
   ]
   const b=s.economy==='B',c=prices[b?'B':'A']
   return [
-    ['四人半庄 · '+(b?'B 直接扣点':'A 独立技力')+' · 解围'+(s.rescue?'开':'关'),
+    [(formats[s.format]||formats.classic)+' · '+(b?'B 直接扣点':'A 独立技力')+(['free','arena'].includes(s.format)?'':' · 解围'+(s.rescue?'开':'关')),
       '四人日麻打东、南两场，以终局点数争第一。A 每家 25000 点起，每小局技力补满 '+prices.A.budget+'。B 每家 40000 点起，技能直接扣点，不可透支。下列价格按所选方案显示。'],
-    ['怎么发动','正常摸牌后、出牌前点「技能」，选择目标或牌并确认。每巡最多一技，取消免费，计时不停。鸣牌后直接切牌，立直后不能重铸或回溯。'],
+    ['三种玩法','经典共用五技，解围可选。自由搭配从十二项任选五项，随机竞技每人独立八选五。解围占一项，半庄内不可更换。'],
+    ['怎么发动','暗市在开局单独决定，燕返在自己摸牌之前。其余技能正常摸牌后点「技能」。每巡最多一技，取消免费，计时不停。鸣牌后不能再开技能。'],
     ['侦察 · '+c.scout+' / 次','私查所选及下一张未知暗牌，末尾回绕。每家最多追踪四张，按次收费。离手失效，可跨巡查。进张扣除已知牌。现物只对该家安全，近张不代表听牌。选牌可看共通现物或默听提示。'],
     ['重铸 · '+c.reforge.join(' / ')+' · 每局一次','第 1、2、3 次正常摸牌起分别最多换 1、2、3 张。暗弃不入河、不计振听，顺序补回同样张数。本巡只能出牌。'+(b?'':'技力不足以兼用回溯。')],
     ['回溯 · '+c.rollback+' · 每局一次','用一张手牌换回自己未被鸣过的非立直宣言舍牌。替换牌计振听，不能响应。原振听保留至再摸。'],
     ['岭上契约 · '+c.pact+' · 每局一次','立直后发动，从下次起最多四次改摸岭上牌，改摸自摸加一番。与真实开杠共用四张，开杠优先。'],
     ['强锁 · '+c.lock+' · 每半庄一次','第 2 次正常摸牌起选未立直者，强制摸切 '+c.duration+' 巡。同一人每小局只受锁一次。仍可合法暗杠或有役和牌，不能鸣牌、立直或换牌。'],
     ['解围 · '+c.rescue+' · 可选试验','剩至少两巡时发动，每局一次。本巡打出摸牌立即解锁，保留摸牌则下巡仍须摸切一次。解除前不可立直、鸣牌。超时默认摸切。'],
+    ...Object.entries({swallow:'燕返',tide:'听潮',wind:'借东风',seal:'封鸣',market:'暗市',cicada:'金蝉脱壳'})
+      .map(([id,name])=>[name+' · '+c[id]+' · '+tips[id][0],tips[id][1]]),
     normal[1],normal[2]
   ]
 }

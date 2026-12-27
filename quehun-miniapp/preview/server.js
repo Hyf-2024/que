@@ -43,12 +43,12 @@ async function play(req,res){
   const {name,data,session,practice}=JSON.parse(raw)
   if(!/^[a-f0-9-]{36}$/.test(session) || !['room','game'].includes(name))throw Error()
   const id='local_'+session
-  const fresh=practice==='rescue' && name==='game' && data.action==='init' && !local.docs.has('g_'+data.roomId)
+  const fresh=!!practice && name==='game' && data.action==='init' && !local.docs.has('g_'+data.roomId)
   const result=await (name==='game'?local.callAs:local.callRoomAs)(id,data)
   if(fresh && !result.code){
     const key='g_'+data.roomId
     const g=structuredClone(local.docs.get(key))
-    const view=startRescuePractice(g,id)
+    const view=practice==='rescue'?startRescuePractice(g,id):require('./practice').prepare(local.simulation,g,id,practice)
     if(view){
       local.docs.set(key,g)
       result.data=view

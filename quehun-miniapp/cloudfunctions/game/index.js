@@ -13,6 +13,7 @@ try { gameViews = db.collection('gameViews') } catch (err) { gameViews = null }
 const M = require('./mahjong')
 const Replay=require('./replay')
 const Skills=require('./skills')
+const Opening=require('./opening')
 const { randomInt } = require('crypto')
 
 // 每类独立抽出一张不透明牌，红五与其他牌的概率一致。牌池没有摸牌顺序。
@@ -183,7 +184,7 @@ function callOptions(g, discard, ronOnly) {
       if (M.ponOption(types, discard.tile.t)) o.pon = true
       if (canKan(g) && M.kanOption(types, discard.tile.t)) o.kan = true
       const distance=(p.seat-discard.seat+4)%4
-      if (seatCount(g.mode) === 4 && distance===1) {
+      if (seatCount(g.mode) === 4 && (distance===1 || p.magic?.wind===discard.seat)) {
         const chi = M.chiOptions(types, discard.tile.t, g.mode)
         if (chi.length) o.chi = chi
       }
@@ -347,9 +348,9 @@ function nextRound(g) {
   return true
 }
 
-function dealRound(g) {
+function dealRound(g,random) {
   const n = seatCount(g.mode)
-  const wall = M.buildWall(g.mode, g.settings.redFives)
+  const wall = M.buildWall(g.mode, g.settings.redFives,random)
   const players = g.players
   players.forEach((p, i) => {
     p.hand = []
@@ -414,8 +415,19 @@ function dealRound(g) {
   g.doraIndicators = [g.deadWall[4].t]
   g.uraIndicators = [g.deadWall[5].t]
   g.turn = g.dealer
-  // 庄家先摸一张
-  const d = players[g.dealer]
+  if(g.settings.skill){
+    Skills.reset(g)
+    if(Skills.custom(g) && Opening.market(g)){
+      if(g.players.some(p=>Opening.waiting(g,p)))return
+      Opening.exchange(g)
+    }
+  }
+  firstDraw(g)
+}
+
+// 暗市完成后才开始记录手牌，不保存送牌、去向或交换顺序。
+function firstDraw(g){
+  const d=g.players[g.dealer]
   Replay.start(g)
   const first = takeTile(g)
   d.hand.push(first)
@@ -423,7 +435,19 @@ function dealRound(g) {
   Replay.event(g,'draw',d,first)
   g.phase = 'play'
   log(g, { type: 'deal', mode: g.mode })
-  if(g.settings.skill)Skills.reset(g)
+}
+
+function finishSetup(g){
+  if(g.players.some(p=>Opening.waiting(g,p)))return
+  if(g.phase==='draft')dealRound(g)
+  else{
+    Opening.exchange(g)
+    firstDraw(g)
+  }
+}
+function startMatch(g){
+  if(Skills.custom(g) && Opening.draft(g))return
+  dealRound(g)
 }
 
 function useSkill(g,p,event){
@@ -439,6 +463,13 @@ function useSkill(g,p,event){
       const tile=p.discards[row.river]
       row.replacement=tile.t+(tile.red?34:0)
     }
+  }
+  if(event.id==='seal' || event.id==='cicada'){
+    // 一次原子提交。真实荣和判定不写 noWin、振听、日志或响应窗口。
+    const tile=p.hand.find(t=>t.id===event.ids[0])
+    const swap=event.id==='cicada' && g.players.some(q=>q!==p && ronCheck(g,q,tile))
+    const err=applyDiscard(g,p.seat,event.ids[Number(swap)],false,event.id==='seal')
+    if(err)throw new Error(err)
   }
   return true
 }
@@ -458,6 +489,19 @@ function advanceTurn(g) {
   if (!g.wall.length) return settle(g, 'ryuukyoku', [])
   g.turn = (g.turn + 1) % n
   const p = g.players[g.turn]
+  if(p.magic){
+    // 先令上次预测和借吃到期。燕返替代本次正常摸牌，牌山不动。
+    delete p.magic.tide
+    delete p.magic.wind
+    p.magic.acted=false
+    if(Skills.before(g,p)){
+      g.phase='before'
+      return
+    }
+  }
+  normalDraw(g,p)
+}
+function normalDraw(g,p){
   const drawn = g.settings.skill ? Skills.draw(g,p) : takeTile(g)
   if (!p.riichi) p.tempFuriten = false
   p.hand.push(drawn)
@@ -467,6 +511,8 @@ function advanceTurn(g) {
 }
 
 function callRank(w,type,seat){
+  // 正常吃优先于借吃。两家均为借吃时按放铳者之后的座次排序。
+  if(type==='chi')return 1-(seat-w.discard.seat+3)%4/4
   return priority(type)
 }
 function answerCall(w,p,type,ids,avoid){
@@ -682,6 +728,10 @@ function executeCall(g, pc) {
     return got
   }
   if (pc.type === 'chi') {
+    if(p.magic?.wind===w.discard.seat){
+      delete p.magic.wind
+      p.magic.borrowed=true
+    }
     const got = take(pc.data.ids)
     if (got.length !== 2) { advanceTurn(g); return }
     p.melds.push({ type: 'chi', tiles: [tile].concat(got).sort((a, b) => a.t - b.t), from: w.discard.seat })
@@ -721,7 +771,7 @@ function arrangedHand(p,ids){
 }
 
 // 打牌裁决（玩家手动与超时托管共用）。成功返回 null，失败返回错误信息。
-function applyDiscard(g, seat, tileId, wantRiichi) {
+function applyDiscard(g, seat, tileId, wantRiichi, sealed=false) {
   const me = g.players.find(p => p.seat === seat)
   if (!me) return '玩家不存在'
   const isMyTurn = g.phase === 'play' && g.turn === seat
@@ -785,7 +835,7 @@ function applyDiscard(g, seat, tileId, wantRiichi) {
   g.phase = 'call'
   const abortReason=abortAfterDiscard(g)
   g.callWindow = { discard: g.lastDiscard, abortReason,
-    showUntil:g.settings.uniformTurns && g.settings.thinkTime>0 ? Date.now()+900 : 0, eligible: callOptions(g, g.lastDiscard, abortReason), passed: [], pendingRons: [], pendingCall: null }
+    showUntil:g.settings.uniformTurns && g.settings.thinkTime>0 ? Date.now()+900 : 0, eligible: callOptions(g, g.lastDiscard, abortReason || sealed), passed: [], pendingRons: [], pendingCall: null }
   resolveWindow(g)
   return null
 }
@@ -806,13 +856,16 @@ function botStrategy(g, p) {
     if (q!==p) {
       opponents.push({seat:q.seat,dealer:q.seat===g.dealer,score:q.score,open:q.melds.length,riichi:q.riichi, river:q.discards.map(x=>x.t)})
       if (g.settings.washizu) visible.push(...q.hand.filter(t=>!t.hidden))
+      const shown=Skills.exposed(q)
+      if(shown)visible.push(shown)
+      if(q.magic?.wind!=null)opponents.at(-1).wind=q.magic.wind
     }
     if(q.north)visible.push(...Array(q.north).fill({t:30}))
     if (g.mode!==2 || q!==p) visible.push(...q.discards.filter(t=>!t.called))
     for (const m of q.melds) visible.push(...m.tiles)
   }
   visible.push(...g.doraIndicators.map(t=>({t})))
-  const own=skills?{...p,magic:{...p.magic,seen:undefined}}:p
+  const own=skills?{...p,magic:{...p.magic,seen:undefined,openId:undefined}}:p
   return require('./bot').strategy(own,{
     skills, economy:g.settings.economy, omit:p.omit, legacyBot:g.settings.legacyBot,
     mode:g.mode, bakaze:g.round.bakaze, jikaze:jikazeOf(g,p.seat), minHan:g.minHan,
@@ -823,6 +876,9 @@ function botStrategy(g, p) {
 }
 
 function hostTimeoutMs(g) {
+  if(g.phase==='draft')return 60000
+  if(g.phase==='market')return 18000
+  if(g.phase==='before')return g.players[g.turn].isBot?350:Math.min(12000,Math.max(5000,g.settings.thinkTime*1000||5000))
   if (g.phase === 'play' && g.players[g.turn]?.isBot) return 500
   const sec = Number(g.settings.thinkTime)
   return [0, 3, 5, 10, 20, 30, 40, 60, 300].includes(sec) ? sec * 1000 : 5000
@@ -847,7 +903,7 @@ function armCalls(g,now){
   g.autoDeadline=waiting.length?responseDue(g,waiting[0].seat):Math.max(now,w.showUntil||0)
 }
 function effectiveDue(g) {
-  if(g.phase==='play' && delegated(g.players[g.turn]))return Math.min(g.autoDeadline,(g.armedAt||0)+500)
+  if((g.phase==='play' || g.phase==='before') && delegated(g.players[g.turn]))return Math.min(g.autoDeadline,(g.armedAt||0)+500)
   if(g.phase==='call' && g.callWindow.showUntil)return g.callWindow.showUntil
   if(g.phase==='call' && g.players.some(p=>delegated(p) && unanswered(g.callWindow,p.seat)))return 1
   return g.autoDeadline
@@ -879,7 +935,18 @@ function maybeAutoAct(g) {
     else g.autoDeadline = now + hostTimeoutMs(g)
     return true // 首次设置截止时间也需要持久化
   }
+  if(g.phase==='draft' || g.phase==='market'){
+    if(!Opening.expire(g))return false
+    finishSetup(g)
+    return true
+  }
   if (!g.autoDeadline || now < effectiveDue(g)) return false
+  if(g.phase==='before'){
+    const p=g.players[g.turn]
+    const move=p.isBot && botStrategy(g,p).skill()
+    if(!move || !useSkill(g,p,move))normalDraw(g,p)
+    return true
+  }
 
   // 截止：清空签名，动作后状态变化会重新计时
   if (g.phase === 'play') {
@@ -984,7 +1051,7 @@ function publicView(g, openid) {
       score: p.score,
       handCount: p.hand.length,
       melds: p.melds.map(m => ({ type: m.type, tiles: m.tiles.map(t => ({ t: t.t, red: !!t.red })), from: m.from })),
-      discards: p.discards.map(d => ({ t: d.t, red: !!d.red, riichi: !!d.riichi, called: !!d.called })),
+      discards: p.discards.map(d => ({ t: d.t, red: !!d.red, riichi: !!d.riichi, called: !!d.called,...(d.returned?{returned:true}:{}) })),
       riichi: p.riichi,
       buildDone: p.buildDone,
       isBot: !!p.isBot,
@@ -996,14 +1063,20 @@ function publicView(g, openid) {
     }))
   }
   if(g.settings.skill){
+    if(Skills.custom(g))view.settings.format=g.settings.format
+    if(me && (g.phase==='draft'||g.phase==='market'))view.choice=Opening.view(g,me)
     view.settings.skill=true
     view.settings.economy=g.settings.economy
     view.settings.rescue=g.settings.rescue
-    if(me)view.skills=Skills.menu(g,me)
+    if(me?.magic)view.skills=Skills.menu(g,me)
     for(const p of g.players){
       const m=p.magic
+      if(!m)continue
+      const shown=Skills.exposed(p)
+      if(shown)view.players[p.seat].shown=shown
       view.players[p.seat].magic={lock:m.lock,pact:m.pact,spent:m.spent,energy:m.energy,
-        usedLock:!!p.lockUsed,contractDraw:m.contractDraw}
+        usedLock:!!p.lockUsed,contractDraw:m.contractDraw,
+        ...(m.wind!=null?{wind:m.wind}:{}),...(p===me && m.incoming?{incoming:m.incoming}:{})}
     }
   }
   if (me) {
@@ -1012,7 +1085,8 @@ function publicView(g, openid) {
       view.replay=Replay.view(g,me.seat)
     }
     const mine = view.players.find(p => p.seat === me.seat)
-    mine.hand = me.hand.map(t => ({ id: t.id, t: t.t, red: !!t.red }))
+    mine.hand = me.hand.map(t => ({ id: t.id, t: t.t, red: !!t.red,
+      ...(t.id===me.magic?.openId?{shown:true}:{}) }))
     if (g.settings.washizu) {
       for (const p of g.players) {
         if (p === me) {
@@ -1235,7 +1309,8 @@ async function main(event, retries = 3) {
       settings.skill = mode===4 && !settings.washizu && inputSettings.skill===true
       if(settings.skill){
         settings.economy=settings.economy==='B'?'B':'A'
-        settings.rescue=settings.rescue===true
+        if(!Skills.custom({settings}))delete settings.format
+        settings.rescue=!settings.format && settings.rescue===true
         settings.original=settings.previous=settings.legacyBot=false
         settings.rounds='south'
         settings.initialPoints=settings.economy==='B'?40000:25000
@@ -1271,7 +1346,7 @@ async function main(event, retries = 3) {
         updatedAt: Date.now()
       }
       g.firstDealer = g.dealer
-      dealRound(g)
+      startMatch(g)
       if (hostTimeoutMs(g) > 0) maybeAutoAct(g)
       const data = clone(g)
       delete data._id
@@ -1307,7 +1382,8 @@ async function main(event, retries = 3) {
       event.expectedVersion>=g.nextVersion && event.expectedVersion<=g.version
     const sharedBase=
       g.phase==='call' && (action==='call'||action==='pass') ? g.callWindow?.openVersion :
-      g.phase==='build' && action==='build' ? g.buildVersion : null
+      g.phase==='build' && action==='build' ? g.buildVersion :
+      (g.phase==='draft'||g.phase==='market') && action===g.phase ? g.setupVersion : null
     const sameWindow=Number.isInteger(sharedBase) && Number.isInteger(event.expectedVersion) &&
       event.expectedVersion>=sharedBase && event.expectedVersion<=g.version
     if (!sameWindow && !sameResult && action !== 'get' && event.expectedVersion != null &&
@@ -1327,7 +1403,8 @@ async function main(event, retries = 3) {
         return ok(publicView(await findGame(g.roomId), OPENID))
       }
       // 其他座位先到期时，本人的有效应答仍须处理。
-      if(sameWindow && ((action==='build' && g.phase==='build' && !me.buildDone) ||
+      if(sameWindow && (g.phase===action && Opening.waiting(g,me) ||
+        (action==='build' && g.phase==='build' && !me.buildDone) ||
         (g.phase==='call' && g.callWindow.openVersion===sharedBase && unanswered(g.callWindow,me.seat))))
         return main(event,retries)
       return ok(publicView(g, OPENID))
@@ -1344,11 +1421,23 @@ async function main(event, retries = 3) {
       me.delegate=event.enabled
       me.hosting=event.enabled
       const phase=g.phase
-      if(g.phase==='build' && me.delegate && !me.buildDone)advanceExpired(g)
+      if(me.delegate && (g.phase==='build' && !me.buildDone || Opening.waiting(g,me)))advanceExpired(g)
       await saveGame(g,true,g.phase===phase)
       return ok(publicView(g,OPENID))
     }
     if(me.delegate && !['next','message'].includes(action))return fail('请先取消托管')
+    if(action==='draft' || action==='market'){
+      if(!sameWindow || !Opening.submit(g,me,event))return fail('已确认或选择无效')
+      finishSetup(g)
+      await saveGame(g)
+      return ok(publicView(g,OPENID))
+    }
+    if(action==='draw'){
+      if(g.phase!=='before' || g.turn!==me.seat || event.expectedVersion!==g.version)return fail('摸牌时机已过')
+      normalDraw(g,me)
+      await saveGame(g)
+      return ok(publicView(g,OPENID))
+    }
     if(action==='skill'){
       if(!Number.isInteger(event.expectedVersion) || event.expectedVersion!==g.version || !useSkill(g,me,event))return fail('当前不能发动技能')
       // 发动不重置出牌倒计时。
@@ -1487,4 +1576,4 @@ async function main(event, retries = 3) {
 }
 exports.main=instrument(main)
 // 供本地自博弈复用完整发牌、AI 和裁决逻辑。云端入口仅 main。
-exports.simulation={newPlayer,dealRound,nextRound,maybeAutoAct,botStrategy,applyKan,applyDiscard,advanceTurn,callOptions,tsumoCheck,ronCheck,publicView,useSkill,settle}
+exports.simulation={newPlayer,startMatch,dealRound,nextRound,maybeAutoAct,botStrategy,applyKan,applyDiscard,advanceTurn,callOptions,tsumoCheck,ronCheck,publicView,useSkill,settle}

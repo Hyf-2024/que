@@ -3,6 +3,7 @@
 const { state, getProfile, saveNickname, callRoom, callGame, initCloud, ensureOpenid, watchGameView } = require('./utils/game-cloud')
 const { OPTIONS, defaultsFor, MODE_LABEL, settingsLabels, minHanLabel, labelOf } = require('./utils/settings')
 const { modes, guide } = require('./utils/mode-help')
+const {formats,tips,toggle:toggleSkill}=require('./utils/loadout')
 const { YAKU, hanText } = require('./utils/yaku')
 const M = require('./utils/mahjong')
 const Table = require('./utils/table')
@@ -115,6 +116,7 @@ function loadSettings(mode) {
   if(settings.skill){
     settings.rounds='south'
     settings.economy=settings.economy==='B'?'B':'A'
+    if(!['free','arena'].includes(settings.format))settings.format='classic'
     if(!readLocal('que_settings_skill'))settings.thinkTime=30
   }
   return settings
@@ -1239,8 +1241,10 @@ function createRows() {
   }
   if(createMode==='skill')rows.splice(0,3,
     {field:'economy',label:'半庄经济',opt:{values:['A','B']}},
-    {label:'起分 / 返点',value:createSettings.economy==='B'?'40000 / 45000':'25000 / 30000',fixed:true},
-    {field:'rescue',label:'解围（试验）',toggle:true})
+    {field:'format',label:'技能玩法',opt:{values:['classic','free','arena']}},
+    ['free','arena'].includes(createSettings.format)?
+      {label:'各自携带',value:(createSettings.format==='arena'?'八':'十二')+'选五',fixed:true}:
+      {field:'rescue',label:'解围（试验）',toggle:true})
   return rows
 }
 
@@ -1257,6 +1261,7 @@ function cycleRow(row, dir) {
 }
 
 function rowValue(row) {
+  if(row.field==='format')return formats[createSettings.format]||formats.classic
   if(row.field==='economy')return createSettings.economy==='B'?'B 扣点':'A 技力'
   if (row.toggle) return createSettings[row.field] ? '开' : '关'
   if (row.fixed) return row.value
@@ -1307,7 +1312,7 @@ function drawCreate() {
     const lines=createMode===2 ? ['组牌时间内从 34 张中选出 13 张听牌，余下 21 张中最多打 17 张。',
       '番缚是和牌最低番数，无番缚也要有役。组牌超时自动选听，出牌超时打待打区首张，荣和超时自动和牌。'] :
       help.slice(0,advanced && createMode!==3?3:help.length)
-    if(createMode==='skill')lines.unshift('技能麻将 · 全员共用五技。正常摸牌后、切牌前至多一技。A 每局补满技力，B 直接扣点，不能透支。解围需花费一次技能机会。')
+    if(createMode==='skill')lines.unshift('经典共用五技，可选解围。自由搭配十二选五，随机竞技各自八选五，半庄锁定。A 起分 25000，每局 6500 技力。B 起分 40000，直接扣点。')
     button(82,11,82,34,'规则说明',()=>{
       wx.showModal({title:advanced?'时间与规则':'建房说明',content:lines.join('\n\n'),showCancel:false})
     },{size:13,fg:C.accent})
@@ -1492,7 +1497,7 @@ function drawRoom() {
     roundRect(rx, cardY, rw, cardH, 10)
     ctx.fill()
     const cfg=room.settings||{}
-    const rules=[cfg.skill?'五技 · '+(cfg.economy==='B'?'扣点':'技力')+(cfg.rescue?' · 解围':''):'','出牌与响应 '+(cfg.thinkTime||20)+' 秒',cfg.nuki?'拔北':'',
+    const rules=[cfg.skill?(formats[cfg.format]||formats.classic)+' · '+(cfg.economy==='B'?'扣点':'技力')+(cfg.rescue?' · 解围':''):'','出牌与响应 '+(cfg.thinkTime||20)+' 秒',cfg.nuki?'拔北':'',
       room.mode===3?(cfg.chi3===false?'禁吃':'可吃'):'',cfg.kuikae&&room.mode!==2?'禁食替':'',cfg.abortive===false?'无途中流局':'',cfg.tenpaiRepeat===false?'流局换庄':'']
     fitText(rules.filter(Boolean).join(' · '),rx+14,cardY+16,rw-28,12,C.sub,'left')
     const labels = settingsLabels(room.settings, room.mode)
@@ -1804,7 +1809,8 @@ function drawRules(g){
     [modeName(g),roundLabel(g)+' · '+(cfg.rounds==='south'?'半庄战':'东风战')+' · 连庄不推进轮数 · '+(g.round.honba||0)+' 本场'],
     ['操作时限','出牌、吃碰杠、荣和均为 '+cfg.thinkTime+' 秒。超时能和就和，其余响应跳过。打开面板不暂停。'],
     ['和牌条件',(g.minHan?'至少 '+g.minHan+' 番':'无番缚，仍需有役')+' · '+(cfg.fantaan?'允许食断':'禁止食断')+' · '+(cfg.redFives?'有红宝牌':'无红宝牌')+' · 多人荣和按座次头跳'],
-    ['本桌玩法',cfg.skill?'正常摸牌后、切牌前可用一技。点「技能」查价格和余量，选好后确认。倒计时继续，取消免费。':g.mode===2?'十七步从 34 张组 13 张听牌，最多打 17 张，只能荣和。':cfg.washizu?'每种牌三明一暗，对手可看明牌和手牌排列，随机摸牌。':g.mode===3?'去二至八万，'+(cfg.chi3?'允许吃牌':'禁止吃牌')+'，'+(cfg.nuki?'拔北加一张宝牌，从牌尾补摸。':'不开拔北。'):'四人使用 136 张牌。仅可吃上家，荣和优先于碰杠，碰杠优先于吃。'],
+    ['本桌玩法',cfg.skill?(cfg.format?formats[cfg.format]+' · 开局暗市，摸前燕返。每巡一技，点「技能」查时机和费用。':
+      '正常摸牌后、切牌前可用一技。点「技能」查价格和余量，选好后确认。倒计时继续，取消免费。'):g.mode===2?'十七步从 34 张组 13 张听牌，最多打 17 张，只能荣和。':cfg.washizu?'每种牌三明一暗，对手可看明牌和手牌排列，随机摸牌。':g.mode===3?'去二至八万，'+(cfg.chi3?'允许吃牌':'禁止吃牌')+'，'+(cfg.nuki?'拔北加一张宝牌，从牌尾补摸。':'不开拔北。'):'四人使用 136 张牌。仅可吃上家，荣和优先于碰杠，碰杠优先于吃。'],
     ['结算','每小局结束亮出所有手牌，真人都确认后继续。两分钟内未全员确认将解散。']
   ]
   const rows=ruleTab===0?table:ruleTab===2?score:rules
@@ -2140,6 +2146,10 @@ function drawRiver(g, seat, pos, L) {
       y-=(pos==='top'?travel:0)+Math.sin(u*Math.PI)*4
     }
     drawTileFace(x,y,L.rtw,L.rth,d.t,d.red,rot+(d.riichi?90:0),{highlight:hl})
+    if(d.returned){
+      ctx.fillStyle='rgba(5,26,35,.72)';ctx.fillRect(x,y,L.rtw,L.rth)
+      drawText('返',x+L.rtw/2,y+L.rth/2,11,C.accent,'center','bold')
+    }
     if (same) {
       ctx.fillStyle='rgba(255,193,40,.37)'
       ctx.fillRect(x,y,L.rtw,L.rth-2)
@@ -2180,7 +2190,7 @@ function drawNamePlate(x, y, w, p, g) {
   const msg=!display.muteChat && chat?.seat===p.seat && Controls.clock()-chat.at<4500 && messages[chat.id]
   const nick=p.isBot ? (w>=110 && p.difficulty!=='normal'?botLabel(p.difficulty)+'·':'')+p.nickname.replace(/^人机·/,'') : p.nickname || '雀士'
   drawText(p.isBot?'机':Array.from(nick)[0],x+15,y+17,12,C.text,'center','bold')
-  const status=p.magic?.lock?'锁'+p.magic.lock:p.magic?.pact?'契'+Math.min(p.magic.pact,g.skills?.remaining||0):p.riichi?'立直':p.hosting?'托管':''
+  const status=p.magic?.wind!=null?'借'+POS_NAME[posOf(g,p.magic.wind)]:p.magic?.lock?'锁'+p.magic.lock:p.magic?.pact?'契'+Math.min(p.magic.pact,g.skills?.remaining||0):p.riichi?'立直':p.hosting?'托管':''
   const prefix=action || (responding?'响应中':offline?'离线':p.hosting?'托管':isDealer?'东庄':jk)
   const small=w<101
   const caption=small && status?prefix+'·'+status:prefix+' · '+nick
@@ -2273,7 +2283,7 @@ function drawRack(g,p,pos,L) {
   for(let i=0;i<count;i++){
     const u=offset+i*step
     if(g.settings.washizu)publicTile(p.visibleHand[i],u,0,step-1,height)
-    else if(g.skills)publicTile(g.skills.marks.find(m=>m.target===p.seat && m.slot===i),u,0,step-1,height)
+    else if(g.skills)publicTile(p.shown?.slot===i?p.shown:g.skills.marks.find(m=>m.target===p.seat && m.slot===i),u,0,step-1,height)
     else drawTileBack(u,0,step-1,height,0)
   }
   let right=len/zoom
@@ -2354,6 +2364,10 @@ function drawMyArea(g, L, me) {
           ctx.fillStyle='#006e60';roundRect(px+1,y-raised,16,16,4);ctx.fill()
           drawText('现',px+9,y-raised+8,11,'#fff','center','bold')
         }
+      }
+      if(t.shown){
+        ctx.fillStyle='#a44c22';roundRect(px+L.tw-17,y-raised,16,16,4);ctx.fill()
+        drawText('明',px+L.tw-9,y-raised+8,11,'#fff','center','bold')
       }
       if (g.settings.washizu && t.hidden) markHidden(px,y-raised,L.tw,L.th)
       if (locked) {
@@ -3009,13 +3023,22 @@ function logText(g) {
       return name(e.seat)+' · '+e.name+(mark?' '+name(mark.target)+' '+tileName(mark.t):'')+(e.target!=null?' → '+name(e.target):'')+' −'+e.cost
     }
     case 'north': return name(e.seat)+' 拔北'
-    case 'discard': return name(e.seat) + ' 打出 ' + tileName(e.tile) + (e.riichi ? '（立直）' : '')
+    case 'discard': {
+      const skill=logs[logs.length-2]
+      const special=skill?.type==='skill' && skill.seat===e.seat && ['seal','cicada'].includes(skill.skill)
+      return name(e.seat)+(special?' · '+skill.name:'')+' 打出 '+tileName(e.tile)+(e.riichi?'（立直）':'')
+    }
     case 'call': return name(e.seat) + ' ' + ({ chi: '吃', pon: '碰', kan: '杠' }[e.kind] || e.kind) + '了 ' + src(e.from) + ' 的 ' + tileName(e.tile)
     case 'riichi': return name(e.seat) + ' 立直！'
     case 'tsumo': return name(e.seat) + ' 自摸 ' + e.han + ' 番'
     case 'ron': return e.seats.map(name).join('、') + ' 荣和 ' + tileName(e.tile)
     case 'kan': return name(e.seat) + (e.kind === 'ankan' ? ' 暗杠 ' : ' 补杠 ') + tileName(e.tileType)
-    case 'deal': return '新的一局开始'
+    case 'deal': {
+      const m=meOf(g)?.magic?.incoming
+      if(m)return '暗市换入 '+(m.red?'赤':'')+tileName(m.t)+' · 仅自己可见'
+      if(g.skills?.marketResult?.startsWith('不足三家'))return '暗市不足三家 · 未交换，未扣费'
+      return '新的一局开始'
+    }
     case 'buildDone': return '双方组牌完成'
     default: return ''
   }
@@ -3187,9 +3210,11 @@ function drawSkills(g,me){
     rollback:'以手牌换回一张自己的河牌',
     pact:'改摸岭上自摸加一番 · 余 '+menu.remaining+' 张',
     lock:'强制摸切 '+menu.duration+' 巡 · 每半庄一次',
+    ...Object.fromEntries(Object.entries(tips).slice(6).map(([id,v])=>[id,v[0]])),
     rescue:'现在摸切解锁，或留牌下巡摸切'
   }
   const detail={
+    ...Object.fromEntries(Object.entries(tips).slice(6).map(([id,v])=>[id,v[1]])),
     scout:'从所选位置顺查，末尾回到开头。每家最多追踪四张，仅你可见，离手即失效。',
     reforge:'第 1 / 2 / 3 次摸牌起最多换 1 / 2 / 3 张。暗弃不计振听，本巡只能出牌。',
     rollback:'上排选河牌，下排选手牌。替换牌计振听，旧振听保留至再摸。本巡只能出牌。',
@@ -3199,7 +3224,7 @@ function drawSkills(g,me){
   }
   if(!d){
     const h=Math.min(90,(GH-104)/3), cw=(w-10)/2
-    fitText((cash?'直接从点棒扣除':'本局预算 '+menu.budget)+'   ·   每次正常摸牌后一技   ·   取消免费，计时继续',x,61,w,13,C.sub,'left')
+    fitText((cash?'直接从点棒扣除':'本局预算 '+menu.budget)+(g.settings.format?'   ·   每巡一技，暗市单计':'   ·   每巡一技')+'   ·   取消免费，计时继续',x,61,w,13,C.sub,'left')
     const selectSkill=it=>{skillDraft={id:it.id,ids:[],version:g.version}}
     menu.items.forEach((it,i)=>{
       const px=x+(i%2)*(cw+10), py=77+Math.floor(i/2)*h
@@ -3219,11 +3244,14 @@ function drawSkills(g,me){
     })
     const notes=menu.marks.map(m=>names(m.target)+' '+(m.red?'赤':'')+tileName(m.t))
     const states=g.players.map(p=>(p===me?'我':names(p.seat))+' '+(p.magic.lock?'锁'+p.magic.lock+'巡':
-      p.magic.pact?'契约余'+Math.min(p.magic.pact,menu.remaining):p.riichi?'立直':p.magic.usedLock?'锁已用':'锁未用'))
+      p.magic.pact?'契约余'+Math.min(p.magic.pact,menu.remaining):p.riichi?'立直':p.magic.wind!=null?'借'+names(p.magic.wind):p.magic.usedLock?'锁已用':g.settings.format?'正常':'锁未用'))
     if(menu.items.length===5){
       const px=x+cw+10,py=77+2*h
-      drawText('私有侦察  '+notes.length,px+12,py+19,13,C.mint,'left','bold')
-      fitText(notes.join('  ·  ') || '已知牌会从进张余量中扣除',px+12,py+h-25,cw-24,12,C.sub,'left')
+      const tide=menu.tide,got=me.magic.incoming
+      const face=t=>(t.red?'赤':'')+tileName(t.t)
+      const clues=[tide?'预计 '+face(tide):'',got?'换入 '+face(got):'',...notes].filter(Boolean)
+      drawText(g.settings.format?'本家情报':'私有侦察  '+notes.length,px+12,py+19,13,C.mint,'left','bold')
+      fitText(clues.join('  ·  ') || menu.marketResult || '已知牌会从进张余量中扣除',px+12,py+h-25,cw-24,12,C.sub,'left')
     }
     fitText(notes.length&&menu.items.length===6?'已查  '+notes.join('   '):states.join('      '),mid,GH-16,w,13,C.sub,'center')
     return
@@ -3271,11 +3299,35 @@ function drawSkills(g,me){
       if(i>=0)scanned=Array.from({length:scan},(_,k)=>slots[(i+k)%slots.length])
       summary=names(d.target)+(i<0?' · 选起点':scan===1?' · 只查 1 张，原价':' · 查第 '+scanned.map(v=>v+1).join('、')+' 张')
       tiles(Array.from({length:g.players[d.target].handCount},(_,index)=>{
-        const face=menu.marks.find(m=>m.target===d.target && m.slot===index)
+        const shown=g.players[d.target].shown
+        const face=shown?.slot===index?shown:menu.marks.find(m=>m.target===d.target && m.slot===index)
         return {index,face,disabled:!!face}
       }),top+gap,r=>scanned.includes(r.index),r=>{d.slot=r.index},true)
       ready=scanned.length>0
     }else fitText(blocked||summary,mid,top+gap*1.5,w,16,C.accent,'center')
+  }else if(d.id==='wind'){
+    for(const delta of [1,2]){
+      const seat=(me.seat+delta)%4,chosen=d.target===seat
+      button(mid+(delta-1.5)*w*.41-w*.19,top+gap-25,w*.38,50,names(seat)+' · '+g.players[seat].nickname,
+        blocked?null:()=>{d.target=seat},{fg:chosen?C.mint:C.text,border:chosen?C.mint:C.line,bg:chosen?'#185749':C.card})
+    }
+    ready=d.target!=null
+    summary=ready?'借吃 '+names(d.target)+' 一次':'选下家或对家'
+  }else if(d.id==='seal'||d.id==='cicada'){
+    const two=d.id==='cicada',n=two?2:1
+    const tilesById=d.ids.map(id=>me.hand.find(t=>t.id===id))
+    const label=t=>t?(t.red?'赤':'')+tileName(t.t):'待选'
+    summary=two?'主 '+label(tilesById[0])+'  /  备 '+label(tilesById[1]):'封鸣 '+label(tilesById[0])
+    fitText(summary+'   ·   '+(two?'先主后备，再点取消':'确认后立即打出'),mid,top+gap*.47,w,18,C.accent,'center','bold')
+    const legal=me.hand.filter(t=>!me.forbidden?.includes(t.t) && (!(me.riichi||me.magic.lock) || t.id===me.drawnId))
+    tiles(legal,top+gap,r=>d.ids.includes(r.id),r=>{
+      if(d.ids.includes(r.id))d.ids=d.ids.filter(x=>x!==r.id)
+      else if(n===1)d.ids=[r.id]
+      else if(d.ids.length<2)d.ids.push(r.id)
+    })
+    ready=d.ids.length===n
+  }else if(d.id==='tide' || d.id==='market' || d.id==='swallow'){
+    fitText(blocked || '只在本人界面显示预计下一摸',mid,top+gap,w,18,C.accent,'center')
   }else if(d.id==='reforge'){
     const prices=item.cost.map((v,i)=>(i+1)+' 张  '+v)
     prices.forEach((s,i)=>drawText(s,mid+(i-1)*w*.27,top+gap*.5,16,i>=item.max?C.sub:d.ids.length===i+1?C.accent:C.text,'center','bold'))
@@ -3315,7 +3367,7 @@ function drawSkills(g,me){
   const sx=x+(d.id==='rollback' && menu.river.length>12?180:100)
   const sw=x+w-183-sx
   fitText(blocked||summary,sx+sw/2,GH-40,sw,14,blocked?C.danger:C.text,'center','bold')
-  const count=item.left==null?'可跨巡使用':d.id==='lock'?'每半庄一次':'每局一次'
+  const count=item.left==null?'可跨巡使用':(d.id==='lock'||d.id==='cicada')?'每半庄一次':'每局一次'
   fitText(count+' · '+(disabled?'消耗 '+cost:'用后余 '+(menu.funds-cost))+currency,sx+sw/2,GH-20,sw,13,C.sub,'center')
   button(x+w-170,GH-51,170,41,disabled?(blocked?'暂不可用':'等待选择'):'确认 · '+cost+currency,disabled?null:async()=>{
     if(d.version!==gameState?.version || busy)return
@@ -3326,11 +3378,113 @@ function drawSkills(g,me){
     const faces=result.skills.marks.filter(m=>m.target===d.target && scanned.includes(m.slot))
     const done=result.log.some(e=>e.type==='skill' && e.seat===me.seat && e.skill===d.id && e.seq>(g.log[g.log.length-1]?.seq||0))
     const feedback=faces.length?names(d.target)+' '+faces.map(m=>(m.red?'赤':'')+tileName(m.t)).join('、'):
-      d.id==='rescue'?'摸切解锁，留牌则下巡摸切':summary
+      d.id==='tide' && result.skills.tide?'预计 '+(result.skills.tide.red?'赤':'')+tileName(result.skills.tide.t):
+      d.id==='rescue'?'摸切解锁，留牌则下巡摸切':d.id==='cicada'?'已按规则出牌':summary
     // 避免下一帧的简短公共日志把刚确认的私人结果覆盖掉。
     if(done)lastLogText=logText(result)
     showToast(done?item.name+' · '+feedback+' · 余 '+result.skills.funds+currency:'本巡已结束')
   },{size:15,bg:disabled?C.card:C.accent,fg:disabled?C.sub:C.bg,weight:'bold'})
+}
+let kitChoice=null
+function drawOpening(g,me){
+  const pick=g.phase==='draft', market=g.phase==='market'
+  const key=[g.roomId,g.phase,g.round.kyoku,g.round.honba,g.discardCount].join('/')
+  if(kitChoice?.key!==key)kitChoice={key,ids:[],focus:null}
+  const d=kitChoice,c=g.choice
+  const width=Math.min(850,GW-24),mid=GW/2,x=mid-width/2
+  const cash=g.settings.economy==='B',unit=cash?'点':'技力'
+  const go=(data)=>{if(!busy && !reconnecting && !netDown)gameAction(data)}
+  const enabled=!busy && !reconnecting && !netDown && !me.delegated
+  const available=enabled && (!c || c.waiting)
+  const title=pick?formats[g.settings.format]:market?'暗市 · 开局交换':'燕返 · 摸牌前'
+  const accent={bg:C.accent,fg:C.bg,weight:'bold',size:15}
+  ctx.fillStyle='rgba(4,21,29,.88)'
+  fillWindow()
+  button(6,6,55,32,'菜单',()=>{overlay='menu'},{size:13})
+  const right=Math.min(view.barEnd-4,GW-(wx.localTable && (GW<830 || GH<510)?84:14))
+  drawText(title,72,22,17,C.text,'left','bold')
+  if(netDown || reconnecting || gameFailCount)button(right-93,6,90,32,'重连',reconnectNow,{fg:C.danger})
+  else{
+    const count=secondsLeft(g.autoDeadline)
+    fitText(busy?'提交中':count+' 秒',right,22,72,15,count<=5?C.danger:C.accent,'right','bold')
+  }
+  if(me.delegated)button(right-185,6,98,32,'取消托管',()=>go({action:'delegate',enabled:false}),{size:13})
+  else fitText(pick?(cash?'B 扣点 · 40000':'A 每局 6500 技力')+'  /  '+c.items.length+' 选 5':
+    market?'成交才扣 '+c.cost+unit:'放弃这次正常摸牌',right-83,22,Math.max(118,right-264),14,C.mint,'right','bold')
+  if(pick){
+    const ids=c.waiting?d.ids:c.selected
+    const rows=Math.ceil(c.items.length/4),gap=6
+    const h=Math.min(112,(GH-146)/rows),w=(width-3*gap)/4
+    const top=46+Math.max(0,(GH-146-h*rows)*.35)
+    const focus=c.items.find(it=>it.id===d.focus)
+    for(const [i,it] of c.items.entries()){
+      const px=x+i%4*(w+gap),py=top+Math.floor(i/4)*h
+      const selected=ids.includes(it.id),on=focus===it
+      ctx.fillStyle=selected?'#155346':C.card
+      roundRect(px,py,w,h-gap,9);ctx.fill()
+      ctx.lineWidth=on?2:1
+      ctx.strokeStyle=on?C.accent:selected?C.mint:'#30505b';ctx.stroke()
+      const price=Array.isArray(it.cost)?it.cost[0]+'起':it.cost
+      const thick=w>156
+      const line1=py+(h-gap)*.32,line2=py+(h-gap)*.73
+      fitText(it.name,px+10,line1,w-65,thick?18:15,C.text,'left','bold')
+      fitText(price,px+w-9,line1,50,thick?16:13,C.accent,'right','bold')
+      fitText(tips[it.id][0],px+10,line2,w-32,thick?14:12,selected?'#c2f5df':C.sub,'left')
+      drawText(selected?'✓':'+',px+w-14,line2,16,selected?C.mint:C.sub,'center','bold')
+      pushRegion(px,py,w,h-gap,()=>{
+        d.focus=it.id
+        if(available)d.ids=toggleSkill(d.ids,it.id)
+      })
+    }
+    const full=ids.length===5
+    const replace=full && focus && !ids.includes(focus.id) && c.waiting
+    const msg=focus?(Array.isArray(focus.cost)?focus.cost.join(' / ')+' · ':'')+tips[focus.id][1]:
+      '解围需有人发动强锁，计入五项。点卡选择，再点移除。未确认超时使用推荐搭配。'
+    fitText(msg,mid,GH-83,width,15,C.text,'center')
+    button(x,GH-58,99,44,'推荐搭配',available?()=>{d.ids=c.recommended.slice();d.focus=null}:null,{fg:C.mint,size:14,border:C.line})
+    fitText('已选 '+ids.length+' / 5',x+116,GH-46,width-300,16,C.accent,'left','bold')
+    fitText(!c.waiting?'已锁定 · 等待其他玩家':replace?'已满，先点已选项移除':full?'本半庄锁定 · 再点已选可换':'超时采用推荐搭配',x+116,GH-24,width-292,13,C.sub,'left')
+    const ok=available && full
+    button(x+width-164,GH-58,164,44,!c.waiting?'已确认':full?'确认五技':'还需 '+(5-ids.length)+' 项',ok?()=>go({action:'draft',ids:ids.slice()}):null,ok?accent:{fg:C.sub})
+    return
+  }
+  const canSelect=!market || c.waiting
+  const legal=market?[]:g.skills.recent
+  const records=me.discards.map((t,i)=>({...t,i})).slice(-3)
+  const cost=market?c.cost:g.skills.items.find(it=>it.id==='swallow').cost
+  const info=market?c.waiting?'选一张交出，至少三家参与才随机互换。确认后不可改，超时跳过。':
+    c.eligible?'已确认，等待其他玩家。交换来源保密。':'等待暗市结束，庄家尚未摸牌。':
+    '仅可取最近三次仍在河里的牌。明示到离手，保留振听，本巡不可和、杠或立直。'
+  fitText(info,mid,64,width,15,C.text,'center')
+  const tiles=(list,cy,maxW,select,active)=>{
+    const w=Math.min(maxW,width/list.length),h=1.32*w
+    list.forEach((t,i)=>{
+      const px=mid+(i-list.length/2)*w,py=cy-h/2
+      const on=active(t)
+      if(on){ctx.fillStyle=C.accent;roundRect(px,py-7,w,h+6,6);ctx.fill()}
+      drawTileFace(px+2,py-(on?5:0),w-4,h,t.t,t.red,0,{})
+      if(select && !select(t)){
+        ctx.fillStyle='rgba(3,18,28,.75)';ctx.fillRect(px,py,w,h)
+        drawText('已离河',px+w/2,cy,12,C.text,'center')
+      }else if(select && available)pushRegion(px,py-7,w,h+8,()=>{
+        const v=market?t.id:t.i
+        d.value=on?null:v
+      })
+    })
+  }
+  const label=t=>(t.red?'赤':'')+tileName(t.t)
+  if(!market)tiles(records,GH*.375,Math.min(66,GH*.165),t=>legal.includes(t.i),t=>t.i===d.value)
+  tiles(me.hand,GH*(market ? .51 : .645),Math.min(60,GH*.159),market && canSelect?()=>true:null,t=>market && t.id===d.value)
+  const ready=available && d.value!=null
+  if(!canSelect){
+    drawText('等待交换结果',mid,GH-46,16,C.mint,'center','bold')
+    return
+  }
+  const selected=market?me.hand.find(t=>t.id===d.value):me.discards[d.value]
+  button(x,GH-58,126,44,market?'跳过 · 免费':'正常摸牌',available?()=>go(market?{action:'market',tileId:null}:{action:'draw'}):null,{size:15,border:C.mint})
+  fitText(selected?(market?'交出 ':'取回 ')+label(selected):market?'自愿参与 · 至少三家':'不选则正常摸牌',mid-17,GH-36,width-310,15,C.text,'center','bold')
+  button(x+width-162,GH-58,162,44,(market?'确认交换':'燕返')+' · '+cost+unit,ready?()=>go(market?
+    {action:'market',tileId:d.value}:{action:'skill',id:'swallow',river:d.value}):null,ready?accent:{fg:C.sub})
 }
 function drawGameplay() {
   if (flight) {
@@ -3358,6 +3512,12 @@ function drawGameplay() {
   drawFelt()
   // 凹口外也绘制桌布，仅按钮与牌面遵守安全区。
   const voting = room && room.dissolveVote && room.dissolveVote.status==='open'
+  if(g && (g.choice || g.phase==='before' && g.meSeat===g.turn)){
+    if(overlay==='skills')overlay=null
+    drawOpening(g,meOf(g))
+    if(overlay)drawOverlay(g)
+    return
+  }
   const L=layout()
   const step=g && g.phase==='build'?60:L.step
   button(6,6,step-4,31,g && g.status==='end'?'首页':voting?'投票 '+secondsLeft(room.dissolveVote.deadline):'菜单',()=>{ if (g && g.status!=='end') overlay='menu'; else goHome() },{size:13,fg:voting?C.accent:C.text})
@@ -3484,7 +3644,10 @@ function drawGameplay() {
         const info=escaping?'解围选牌':lock?'强锁 · '+lock+' 巡':(g.settings.economy==='B'?'点棒 ':'技力 ')+g.skills.funds
         const w=Math.min(122,L.sideWidth)
         button(38,82,w,34,info+' ›',openSkills,{size:14,weight:'bold',fg:lock?C.danger:C.accent,bg:C.card,border:lock?C.danger:C.line})
-        if(last && !advice && !usesLeft){
+        if(g.skills.tide && !advice && !usesLeft){
+          const t=g.skills.tide
+          fitText('预计 '+(t.red?'赤':'')+tileName(t.t)+' · 可能变化',38,GH-L.th-77,L.sideWidth,13,C.mint,'left','bold')
+        }else if(last && !advice && !usesLeft){
           const latest=marks.filter(m=>m.target===last.target).slice(-2)
           const note=POS_NAME[posOf(g,last.target)]+' '+latest.map(m=>(m.red?'赤':'')+tileName(m.t)).join(' ')
           fitText(note+(marks.length>latest.length?' …':''),38,GH-L.th-77,L.sideWidth,13,C.mint,'left','bold')
