@@ -4,6 +4,9 @@ const fs = require('fs')
 const path = require('path')
 const root = path.join(__dirname, '..')
 const {createCloudMock}=require('../tests/helpers/mock-cloud')
+// 本机标签页的 session 是私有值。房主、座位和重连只使用本进程内稳定的公开编号。
+const {randomBytes,createHmac}=require('node:crypto')
+const localKey=randomBytes(32)
 const local=createCloudMock()
 local.restore()
 let port=Number(process.env.PORT||8787)
@@ -42,7 +45,7 @@ async function play(req,res){
   }
   const {name,data,session,practice}=JSON.parse(raw)
   if(!/^[a-f0-9-]{36}$/.test(session) || !['room','game'].includes(name))throw Error()
-  const id='local_'+session
+  const id='local_'+createHmac('sha256',localKey).update(session).digest('hex')
   const fresh=!!practice && name==='game' && data.action==='init' && !local.docs.has('g_'+data.roomId)
   const result=await (name==='game'?local.callAs:local.callRoomAs)(id,data)
   if(fresh && !result.code){
@@ -55,7 +58,7 @@ async function play(req,res){
     }
   }
   res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
-  res.end(JSON.stringify({result}))
+  res.end(JSON.stringify({result,openid:id}))
 }
 const server=http.createServer((req, res) => {
   if(req.url==='/play')return play(req,res).catch(()=>res.writeHead(400).end())

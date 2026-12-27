@@ -103,7 +103,9 @@ const memory=new Map()
 async function localCall(name,data){
   const res=await fetch('/play',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session,name,data,practice})})
   if(!res.ok)throw Error('本地牌桌连接失败')
-  return res.json()
+  const reply=await res.json()
+  require('miniprogram/utils/game-cloud.js').state.openid=reply.openid
+  return reply
 }
 async function startSkill(){
   async function room(data){
@@ -171,10 +173,7 @@ window.wx = {
   cloud: {
     init: () => {},
     callFunction: ({ name, data }) => {
-      if(name==='room' && data.action==='create'){
-        live=true
-        require('miniprogram/utils/game-cloud.js').state.openid='local_'+session
-      }
+      if(name==='room' && data.action==='create')live=true
       if(live)return localCall(name,data)
       const S = require('preview/scenarios.js')
       let result
